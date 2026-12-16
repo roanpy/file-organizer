@@ -1,6 +1,12 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        'Ollama 模型不可用，已使用本地规则': 'Ollama model unavailable. Using local rules.',
+        'Ollama 服务不可用': 'Ollama service unavailable',
+        'Ollama 模型验证失败': 'Ollama model verification failed',
+        '检测模型中…': 'Detecting models…', '请选择模型': 'Select a model',
+        '请选择可用模型': 'Choose an available model',
+        '没有可用的对话模型': 'No chat models available',
         '最新版': 'Newest', '旧版': 'Older', '同版本': 'Same version',
         '较早修改': 'Modified earlier', '同时修改': 'Same time', '最近修改': 'Modified latest',
         '需核对': 'Check version', '未匹配': 'No match', '待入库': 'Move', '待清理': 'Delete',

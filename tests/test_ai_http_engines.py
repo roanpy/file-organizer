@@ -70,6 +70,32 @@ class AIHttpEnginesTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["model"], "deepseek-v4-flash")
         self.assertEqual(captured["payload"]["response_format"], {"type": "json_object"})
 
+    def test_inventory_filters_non_chat_and_does_not_guess(self):
+        ai_engines._http_json_request = lambda *a, **kw: {"models": [
+            {"name": "chat:latest"}, {"name": "bge-m3:latest"},
+            {"name": "other", "capabilities": ["embedding"]}, {"name": "chat:latest"},
+        ]}
+        info = ai_engines.ollama_inventory("http://localhost/", "missing")
+        self.assertFalse(info["connected"])
+        self.assertEqual(info["selected"], "")
+        self.assertEqual(info["models"], ["chat:latest"])
+        self.assertTrue(ai_engines.ollama_inventory("http://localhost", "chat")["connected"])
+
+    def test_ai_advice_cannot_omit_protected_or_locked_versions(self):
+        groups = [{"files": [{}, {"locked": True}, {"retention_protected": True},
+                             {"manual_keep": True}]}]
+        data = {"recommendations": [{"group_index": 0, "keep_indices": [0, 0],
+                                     "reason": "delete all others"}]}
+        result = ai_engines.validate_keep_advice(groups, data)["recommendations"]
+        self.assertEqual(result, [{"group_index": 0, "keep_indices": [0, 1, 2, 3], "reason": ""}])
+
+    def test_bad_ai_indices_are_not_used(self):
+        for index, keep in [(-1, [0]), (True, [0]), (0, [True]), (0, [-1]),
+                            (0, [0, 1]), (0, []), (0, "0")]:
+            data = {"recommendations": [{"group_index": index, "keep_indices": keep}]}
+            result = ai_engines.validate_keep_advice([{"files": [{}]}], data)
+            self.assertEqual(result["recommendations"], [])
+
     def test_ollama_uses_http_without_sdk(self):
         captured = {}
 
