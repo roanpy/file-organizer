@@ -46,7 +46,7 @@ English is the primary project language. The UI selects Chinese for `zh-*` syste
 ## System Characteristics
 
 - Local-first and source-first: the core workflow runs on the user's machine with a small Python dependency set and an embedded framework-free frontend.
-- AI is an optional decision aid, not a required service. Gemini, DeepSeek, and Ollama use HTTP calls; no AI SDK is required for the core application.
+- AI is an optional decision aid, not a required service. Gemini, DeepSeek, oMLX, and Ollama use HTTP calls; no AI SDK is required for the core application.
 - Destructive actions are reviewable and bounded by configured roots. Same-name overwrite requires an explicit confirmation choice, and transfer failures prevent unsafe cleanup.
 - The interface follows the operating system language: Chinese for `zh-*` locales and English for other locales. On macOS desktop builds, the native ordered language preference is read before Qt, environment variables, or the browser locale, so `zh-Hans-US` still wins when the process runs under `C.UTF-8`. Translation is local and has no CDN or telemetry dependency.
 
@@ -54,9 +54,9 @@ English is the primary project language. The UI selects Chinese for `zh-*` syste
 
 The public source release contains code, tests, documentation, and license notices only. It does not contain API keys, `.env` files, shell or agent configuration, real local hostnames or network addresses, logs, databases, model files, KV caches, downloaded packages, reference-only code, or local build artifacts. Generic loopback defaults used to bind the local service are not user-identifying data. See [SECURITY.md](SECURITY.md) and [RELEASING.md](RELEASING.md).
 
-AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; Ollama uses its local HTTP API. AI suggestions are reviewable and failures fall back to local rules.
+AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; oMLX uses `/v1/models` and `/v1/chat/completions` without a key; Ollama uses its local HTTP API. AI suggestions are reviewable and failures fall back to local rules.
 
-Open Ollama settings to discover chat models. Choose a listed model and verify it before saving. Missing models fall back to local rules. Protected versions are added to AI keep suggestions locally.
+Open oMLX or Ollama settings to discover chat models. Choose a listed model and verify it before saving. Missing models fall back to local rules. Protected versions are added to AI keep suggestions locally.
 
 ## Scope and Safety
 

@@ -272,6 +272,40 @@ def _call_deepseek_http(
     return content
 
 
+def _omlx_base(url):
+    base = url.strip().rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def omlx_inventory(url: str, model: str = "") -> Dict[str, Any]:
+    data = _http_json_request(_omlx_base(url) + "/models", {}, timeout=5)
+    models = [m["id"] for m in data.get("data", []) if isinstance(m, dict)
+              and isinstance(m.get("id"), str) and m["id"]
+              and m.get("model_type", "llm") in ("llm", "vlm")]
+    return {"models": models, "selected": model if model in models else "",
+            "connected": model in models}
+
+
+def _call_omlx_http(engine_config, prompt, json_mode=True):
+    model = engine_config.get("model_name")
+    if not model or not engine_config.get("url"):
+        raise RuntimeError("oMLX not configured")
+    payload = {
+        "model": model, "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0, "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        data = _http_json_request(_omlx_base(engine_config["url"]) + "/chat/completions",
+                                  {}, payload=payload, timeout=90)
+        content = data["choices"][0]["message"]["content"]
+        return _parse_json_response(content) if json_mode else content
+    except Exception:
+        raise RuntimeError("oMLX inference failed") from None
+
+
 def ollama_inventory(url: str, model: str = "") -> Dict[str, Any]:
     """Discover chat candidates without starting inference or changing settings."""
     data = _http_json_request(url.strip().rstrip("/") + "/api/tags", {}, timeout=5)
@@ -551,6 +585,9 @@ def _call_ai_engine(
             if "429" in error_str or "quota" in error_str.lower():
                 print(f"⚠️ {engine_choice} Rate limited (429)")
             raise RuntimeError(f"AI call failed: {e}")
+
+    if engine_choice == "omlx":
+        return _call_omlx_http(engine_config, prompt, json_mode)
 
     if engine_choice == "ollama":
         try:

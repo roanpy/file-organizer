@@ -188,7 +188,7 @@ function isAIProviderReady(provider, config = null) {
             providerConfig.api_key_masked
         );
     }
-    if (provider === 'ollama') {
+    if (['omlx', 'ollama'].includes(provider)) {
         return Boolean(providerConfig.url && providerConfig.model_name);
     }
 
@@ -215,7 +215,7 @@ async function loadConfig() {
             const engineLabels = {
                 'gemini': 'Gemini',
                 'deepseek': 'DeepSeek',
-                'ollama': 'Ollama'
+                'omlx': 'oMLX', 'ollama': 'Ollama'
             };
             const labelText = engineLabels[state.currentEngine] || state.currentEngine;
             const labelEl = document.getElementById('current-engine-label');
@@ -270,6 +270,7 @@ function updateConfigUI() {
 
     updateModelStatus('gemini', state.config.gemini);
     updateModelStatus('deepseek', state.config.deepseek);
+    updateModelStatus('omlx', state.config.omlx);
     updateModelStatus('ollama', state.config.ollama);
 
     // 更新已配置路径统计
@@ -525,15 +526,16 @@ function updateModelStatus(provider, config) {
  * 检查所有 AI 提供商的连接状态
  * 调用后端 /api/ai-status 端点，更新所有状态指示灯
  */
-async function ollamaReady() {
-    if (state.currentEngine !== 'ollama') return true;
+async function localModelReady() {
+    const provider = state.currentEngine;
+    if (!['omlx', 'ollama'].includes(provider)) return true;
     try {
-        const info = await apiCall('/models/ollama', 'POST', {});
-        if (info.connected) return state.useAI && state.currentEngine === 'ollama';
+        const info = await apiCall(`/models/${provider}`, 'POST', {});
+        if (info.connected) return state.useAI && state.currentEngine === provider;
     } catch {
         // Local rules remain available even when the service is offline.
     }
-    showNotification('Ollama 模型不可用，已使用本地规则', 'warning');
+    showNotification('本地模型不可用，已使用本地规则', 'warning');
     return false;
 }
 
@@ -541,7 +543,7 @@ async function checkAIStatus() {
     try {
         const status = await apiCall('/ai-status');
 
-        ['gemini', 'deepseek', 'ollama'].forEach(provider => {
+        ['gemini', 'deepseek', 'omlx', 'ollama'].forEach(provider => {
             const providerStatus = status[provider];
             if (!providerStatus) return;
 
@@ -564,7 +566,7 @@ async function checkAIStatus() {
             }
 
             // 更新状态指示灯
-            const dotClass = provider === 'ollama' && !providerStatus.verified ? '' :
+            const dotClass = ['omlx', 'ollama'].includes(provider) && !providerStatus.verified ? '' :
                 providerStatus.connected ? 'success' :
                 (providerStatus.configured ? 'error' : '');
             const dotTitle = providerStatus.connected
@@ -1075,7 +1077,7 @@ async function inputManagement() {
         effectiveUseAI = false;
     }
 
-    if (effectiveUseAI) effectiveUseAI = await ollamaReady();
+    if (effectiveUseAI) effectiveUseAI = await localModelReady();
     if (effectiveUseAI) {
         btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i> <span>AI 分析中...</span>';
     } else {
@@ -1244,7 +1246,7 @@ async function deduplicateFiles() {
             showNotification('AI 未配置，已使用本地规则', 'info');
             return;
         }
-        if (!await ollamaReady()) return;
+        if (!await localModelReady()) return;
         const reviewedGroups = state.analysisGroups;
         (async () => {
             try {
@@ -2138,21 +2140,21 @@ async function executeBatch(plan) {
 // AI 连接测试
 // ==============================================================================
 
-let discoveryId = 0;
+const discoveryId = {omlx: 0, ollama: 0};
 
-async function discoverOllama(preferred) {
-    const id = ++discoveryId;
-    const url = document.getElementById('cfg-ollama-url').value.trim();
-    const select = document.getElementById('cfg-ollama-model');
-    const hint = document.getElementById('test-result-ollama');
+async function discoverLocalModels(provider, preferred) {
+    const id = ++discoveryId[provider];
+    const url = document.getElementById(`cfg-${provider}-url`).value.trim();
+    const select = document.getElementById(`cfg-${provider}-model`);
+    const hint = document.getElementById(`test-result-${provider}`);
     select.disabled = true;
     select.replaceChildren(new Option('检测模型中…', ''));
     hint.className = 'test-result hidden';
     try {
-        const info = await apiCall('/models/ollama', 'POST', {url});
-        if (id !== discoveryId) return;
+        const info = await apiCall(`/models/${provider}`, 'POST', {url});
+        if (id !== discoveryId[provider]) return;
         const current = info.models.includes(preferred) ? preferred :
-            (preferred === state.config.ollama?.model_name ? info.selected : '');
+            (preferred === state.config[provider]?.model_name ? info.selected : '');
         replaceSelectOptions(select, info.models, current);
         if (!current) {
             select.prepend(new Option('请选择模型', ''));
@@ -2162,10 +2164,10 @@ async function discoverOllama(preferred) {
         }
         select.disabled = !info.models.length;
     } catch {
-        if (id !== discoveryId) return;
-        select.replaceChildren(new Option('Ollama 服务不可用', ''));
+        if (id !== discoveryId[provider]) return;
+        select.replaceChildren(new Option('本地模型服务不可用', ''));
         hint.className = 'test-result error';
-        setIconText(hint, 'fa-circle-info', 'Ollama 服务不可用');
+        setIconText(hint, 'fa-circle-info', '本地模型服务不可用');
     }
 }
 
@@ -2189,14 +2191,14 @@ async function testConnection(provider) {
         if (provider === 'gemini' || provider === 'deepseek') {
             testConfig.api_key = document.getElementById(`cfg-${provider}-key`).value;
             testConfig.model_name = document.getElementById(`cfg-${provider}-model`).value;
-        } else if (provider === 'ollama') {
-            testConfig.url = document.getElementById('cfg-ollama-url').value;
-            testConfig.model_name = document.getElementById('cfg-ollama-model').value;
+        } else if (['omlx', 'ollama'].includes(provider)) {
+            testConfig.url = document.getElementById(`cfg-${provider}-url`).value;
+            testConfig.model_name = document.getElementById(`cfg-${provider}-model`).value;
         }
 
         const response = await apiCall('/test-connection', 'POST', testConfig);
-        if (provider === 'ollama' && response.status !== 'ok') {
-            await discoverOllama(testConfig.model_name);
+        if (['omlx', 'ollama'].includes(provider) && response.status !== 'ok') {
+            await discoverLocalModels(provider, testConfig.model_name);
             throw new Error('请选择可用模型');
         }
 
@@ -2393,11 +2395,11 @@ function toggleEdit(provider) {
             }
             modelSelect.value = config.model_name;
         }
-    } else if (provider === 'ollama') {
-        document.getElementById('cfg-ollama-url').value = config.url || 'http://127.0.0.1:11434';
-        const url = document.getElementById('cfg-ollama-url');
-        url.onchange = () => discoverOllama('');
-        if (!editEl.classList.contains('hidden')) discoverOllama(config.model_name);
+    } else if (['omlx', 'ollama'].includes(provider)) {
+        document.getElementById(`cfg-${provider}-url`).value = config.url || (provider === 'omlx' ? 'http://127.0.0.1:8000/v1' : 'http://127.0.0.1:11434');
+        const url = document.getElementById(`cfg-${provider}-url`);
+        url.onchange = () => discoverLocalModels(provider, '');
+        if (!editEl.classList.contains('hidden')) discoverLocalModels(provider, config.model_name);
     }
 }
 
@@ -2412,10 +2414,10 @@ async function saveModelConfig(provider) {
         if (apiKey) {
             config.api_key = apiKey;
         }
-    } else if (provider === 'ollama') {
+    } else if (['omlx', 'ollama'].includes(provider)) {
         config = {
-            url: document.getElementById('cfg-ollama-url').value.trim(),
-            model_name: document.getElementById('cfg-ollama-model').value
+            url: document.getElementById(`cfg-${provider}-url`).value.trim(),
+            model_name: document.getElementById(`cfg-${provider}-model`).value
         };
         if (!config.url || !config.model_name) {
             showNotification('请选择可用模型', 'warning');
@@ -2564,7 +2566,7 @@ function bindEvents() {
     const engineLabels = {
         'gemini': 'Gemini',
         'deepseek': 'DeepSeek',
-        'ollama': 'Ollama'
+        'omlx': 'oMLX', 'ollama': 'Ollama'
     };
 
     document.querySelectorAll('#engine-dropdown-menu .dropdown-item').forEach(item => {
