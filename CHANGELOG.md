@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Compare versions or modification times, lock library files by path, and review actual conflicts before choosing overwrite or skip. AI cleanup advice no longer changes selections.
+
 ### Fixed
 - AI relation results are now constrained to the same product boundary, preventing separate products from one vendor or suite from becoming replacement or cleanup candidates.
 - Path-specific keep decisions now override legacy name-wide rules, and new per-file choices no longer create rules that affect every version with the same product name.

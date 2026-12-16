@@ -1361,34 +1361,14 @@ select:not(.header-select) {
     gap: 12px;
 }
 
-.batch-overwrite-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    min-height: var(--btn-height-md);
-    padding: 8px 12px;
-    border: 1px solid rgba(var(--warning-rgb), 0.4);
-    border-radius: var(--radius-md);
-    background: rgba(var(--warning-rgb), 0.12);
-    color: var(--text-main);
-    font-size: 0.88rem;
-    font-weight: 650;
-    cursor: pointer;
-    user-select: none;
-    white-space: nowrap;
+#batch-overwrite-existing {
+    color: #ffdfa0;
+    border: 1px solid #ae7730;
+    background: #473822;
 }
-
-.batch-overwrite-toggle input {
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    accent-color: var(--warning-color);
-}
-
-.batch-overwrite-toggle.disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-}
+#batch-overwrite-existing:hover { background: #624825; }
+#batch-overwrite-existing[hidden], #batch-review-confirm[hidden] { display: none; }
+.batch-review-actions { margin-left: auto; }
 
 /* Tab Content Layout for Fixed Footer */
 .tab-content {
@@ -3783,10 +3763,6 @@ label {
         width: auto;
     }
 
-    .batch-overwrite-toggle {
-        justify-content: center;
-        width: 100%;
-    }
 }
 
 /* Transfer Status Indicator */
@@ -5583,16 +5559,29 @@ label {
     color: var(--danger-color);
 }
 
-/* 顶部批量操作按钮样式 */
-.btn-success-style {
-    background: rgba(var(--success-rgb), 0.15) !important;
-    color: var(--success-color) !important;
-    border-color: rgba(var(--success-rgb), 0.3) !important;
+/* Keep the review surface neutral; reserve warning colors for destructive actions. */
+.glass-header, .groups-list {
+    --accent-color: var(--text-muted);
+    --accent-rgb: 148, 163, 184;
+    --success-color: #a7d1ff;
+    --success-rgb: 59, 130, 246;
 }
-
-.btn-success-style:hover {
-    background: rgba(var(--success-rgb), 0.25) !important;
+.glass-header #refresh-btn, .glass-header #help-btn { color: var(--text-muted); }
+.glass-header .btn-warning-style, .glass-header .btn-primary-style {
+    color: var(--text-secondary);
+    background: transparent;
+    border-color: var(--glass-border);
 }
+.glass-header .btn-warning-style:hover, .glass-header .btn-primary-style:hover {
+    color: white;
+    background: rgba(255,255,255,.07);
+}
+.glass-header .btn-success-style {
+    background: var(--primary-hover);
+    border-color: transparent;
+    color: white;
+}
+.glass-header .btn-success-style:hover { background: var(--primary-color); }
 
 /* AI 连接测试结果 */
 .test-result {
@@ -6123,16 +6112,15 @@ label {
     background: rgba(0, 0, 0, 0.22);
 }
 
-.group-files .file-row.delete-candidate .file-col-name,
+.group-files .file-row.skipped-source .filename,
 .group-files .file-row.delete-candidate .file-col-location,
 .group-files .file-row.delete-candidate .file-col-size,
 .group-files .file-row.delete-candidate .file-col-version,
 .group-files .file-row.delete-candidate .file-col-target {
-    opacity: 0.38;
-    filter: grayscale(0.7);
+    opacity: 0.8;
+    filter: grayscale(0.5);
 }
 
-.group-files .file-row.delete-candidate .filename,
 .group-files .file-row.delete-candidate .existing-path,
 .group-files .file-row.delete-candidate .file-col-size,
 .group-files .file-row.delete-candidate .version-tag,
@@ -6140,7 +6128,31 @@ label {
     color: var(--text-disabled);
 }
 
+.version-state, .ai-note {
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--text-secondary);
+}
+.version-state.newest, .ai-note { color: #a7d1ff; }
+.version-lock {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 26px;
+    border: 0;
+    border-radius: 5px;
+    color: #a7b7ce;
+    background: transparent;
+    cursor: pointer;
+}
+.version-lock:hover, .version-lock[aria-pressed="true"] {
+    background: rgba(var(--primary-rgb), 0.18);
+    color: #a7d1ff;
+}
+.file-col-name .version-lock i { font-size: 13px; }
+.group-files .file-row.retention-protected { box-shadow: inset 3px 0 var(--primary-color); }
 .group-files .file-row.delete-candidate .filename {
+    color: #99a7b9;
     text-decoration: line-through;
     text-decoration-thickness: 2px;
 }
@@ -6324,14 +6336,18 @@ label {
     flex-shrink: 0;
 }
 
-/* 有匹配的分组卡片 */
-.group-card.has-match {
-    border-color: rgba(var(--success-rgb), 0.3);
+.group-card .group-header {
+    background: rgba(255,255,255,.035);
 }
-
-.group-card.has-match .group-header {
-    background: linear-gradient(135deg, rgba(var(--success-rgb), 0.1), rgba(var(--accent-rgb), 0.05));
+.group-card .location-tag,
+.group-card .file-badges .category-tag,
+.group-card .match-badge,
+.group-card .version-tag {
+    background: rgba(255,255,255,.055);
+    color: var(--text-secondary);
 }
+.group-card .file-col-name > i,
+.group-card .group-title > i { color: var(--text-muted); }
 
 /* 分组标题复选框 */
 .group-header .group-checkbox {

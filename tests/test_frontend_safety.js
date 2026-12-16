@@ -79,4 +79,36 @@ const notification = { children: [], replaceChildren(...children) { this.childre
 context.setIconText(notification, 'fa-info-circle', hostile);
 assert.equal(notification.children[1].textContent, hostile);
 
+assert.equal(context.window.toggleVersionLock, context.toggleVersionLock);
+assert.equal(typeof context.window.chooseTarget, 'function');
+const labels = files => Array.from(context.versionLabels(files));
+assert.deepEqual(labels([{version:'9'}, {version:'10'}]), ['旧版', '最新版']);
+assert.deepEqual(labels([{version:'2'}, {version:'2.0'}]), ['同版本', '同版本']);
+assert.deepEqual(labels([{mtime:3}, {mtime:2}]), ['最近修改', '较早修改']);
+assert.deepEqual(labels([{version:'1'}, {mtime:2}]), ['需核对', '需核对']);
+
+const state = vm.runInContext('state', context);
+const group = {files: [
+    {location:'source', path:'/in/a', filename:'a'},
+    {location:'target', path:'/out/a', filename:'a'},
+    {location:'target', path:'/out/b', filename:'b', locked:true},
+]};
+document.getElementById = () => ({value:'/out'});
+state.analysisGroups = [group];
+state.selectedToKeep.add('0|/in/a');
+const plan = context.buildBatchPlan();
+assert.equal(plan.toDelete.length, 0);
+assert.equal(plan.protectedSkipped[0], 'b');
+assert.equal(plan.toTransfer.length, 1);
+state.config = {};
+state.mode = 'deduplicate';
+state.useAI = true;
+context.renderGroups = () => {};
+const key = context.computeDuplicateGroupCacheKey(group);
+state.aiRecommendationsCache = {[key]: {keep_indices:[1]}};
+context.applyAIRecommendationsToUI([key]);
+assert.equal(group.aiAdvice.keep_indices[0], 1);
+assert.equal(state.selectedToKeep.has('0|/out/a'), false);
+group.files.reverse();
+assert.notEqual(context.computeDuplicateGroupCacheKey(group), key);
 console.log('Frontend safety checks passed.');

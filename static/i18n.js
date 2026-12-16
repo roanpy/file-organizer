@@ -1,6 +1,21 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '最新版': 'Newest', '旧版': 'Older', '同版本': 'Same version',
+        '较早修改': 'Modified earlier', '同时修改': 'Same time', '最近修改': 'Modified latest',
+        '需核对': 'Check version', '未匹配': 'No match', '待入库': 'Move', '待清理': 'Delete',
+        '锁定此版本': 'Lock this version', '解锁此版本': 'Unlock this version',
+        '已锁定': 'Locked', '策略保护': 'Policy protected',
+        'AI 推荐目录': 'AI folder', 'AI 辅助': 'AI assisted',
+        '锁定状态保存失败': 'Could not save lock',
+        'AI 未配置，已使用本地规则': 'AI unavailable. Using local rules.',
+        '未收到 AI 建议，已保留本地结果': 'No AI advice. Local results retained.',
+        '多个源文件指向同一目标，请调整目录': 'Choose separate folders for files with identical destinations.',
+        '同名冲突': 'Name conflicts', '覆盖并执行': 'Overwrite and run',
+        '同名待确认': 'Conflict to review',
+        '跳过同名文件时，本批次不清理旧版。': 'Skipping conflicts also skips cleanup for this batch.',
+        '锁定按文件路径保存，防止清理和同名覆盖。普通勾选仅对本次操作生效。': 'Locks persist by path and prevent cleanup and overwrites. Checkboxes apply only to this batch.',
+        '跳过同名并执行': 'Skip conflicts and run',
         '文件入库扫描': 'Scan Inbox',
         '生成清理计划': 'Build Cleanup Plan',
         '批量入库整理': 'Organize Files',

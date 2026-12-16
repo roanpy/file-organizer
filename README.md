@@ -61,6 +61,7 @@ AI is optional. Scanning, matching, cleanup planning, transfer, and deletion wor
 File Organizer is a local file-management tool, not a cloud storage service or a background synchronizer. It does not upload files by default. When an AI provider is enabled, the provider may receive file names and non-absolute folder labels needed for suggestions; full local filesystem paths are resolved locally and are not sent in batch path prompts.
 
 Transfers and cleanup require user confirmation. Same-name targets are not overwritten unless the confirmation dialog explicitly enables overwrite. File operations are restricted to configured source and target roots.
+Lock a library version to protect its path from both cleanup and overwrite. Checkboxes apply to the current batch only. AI suggestions do not change your selections.
 
 ## Development Assistance
 
