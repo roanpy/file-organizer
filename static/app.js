@@ -189,7 +189,7 @@ function isAIProviderReady(provider, config = null) {
         );
     }
     if (provider === 'ollama') {
-        return Boolean(providerConfig.url || providerConfig.configured);
+        return Boolean(providerConfig.url && providerConfig.model_name);
     }
 
     return Boolean(
@@ -525,6 +525,18 @@ function updateModelStatus(provider, config) {
  * 检查所有 AI 提供商的连接状态
  * 调用后端 /api/ai-status 端点，更新所有状态指示灯
  */
+async function ollamaReady() {
+    if (state.currentEngine !== 'ollama') return true;
+    try {
+        const info = await apiCall('/models/ollama', 'POST', {});
+        if (info.connected) return state.useAI && state.currentEngine === 'ollama';
+    } catch {
+        // Local rules remain available even when the service is offline.
+    }
+    showNotification('Ollama 模型不可用，已使用本地规则', 'warning');
+    return false;
+}
+
 async function checkAIStatus() {
     try {
         const status = await apiCall('/ai-status');
@@ -552,7 +564,8 @@ async function checkAIStatus() {
             }
 
             // 更新状态指示灯
-            const dotClass = providerStatus.connected ? 'success' :
+            const dotClass = provider === 'ollama' && !providerStatus.verified ? '' :
+                providerStatus.connected ? 'success' :
                 (providerStatus.configured ? 'error' : '');
             const dotTitle = providerStatus.connected
                 ? (providerStatus.verified === false ? '已配置，未实时验证' : '连接正常')
@@ -1062,6 +1075,7 @@ async function inputManagement() {
         effectiveUseAI = false;
     }
 
+    if (effectiveUseAI) effectiveUseAI = await ollamaReady();
     if (effectiveUseAI) {
         btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i> <span>AI 分析中...</span>';
     } else {
@@ -1146,7 +1160,7 @@ async function inputManagement() {
 
 function computeDuplicateGroupCacheKey(group) {
     // AI indices refer to this exact order.
-    return JSON.stringify([state.currentEngine, state.config[state.currentEngine]?.model_name,
+    return JSON.stringify(['validated-v2', state.currentEngine, state.config[state.currentEngine]?.model_name,
         group.software_name, group.files.map(f => [f.path, f.version, f.size, f.mtime, f.locked, f.retention_protected])]);
 }
 
@@ -1230,6 +1244,7 @@ async function deduplicateFiles() {
             showNotification('AI 未配置，已使用本地规则', 'info');
             return;
         }
+        if (!await ollamaReady()) return;
         const reviewedGroups = state.analysisGroups;
         (async () => {
             try {
@@ -1327,7 +1342,8 @@ function applyAIRecommendationsToUI(groupHashMap) {
         const key = groupHashMap[index];
         if (key !== computeDuplicateGroupCacheKey(group)) return;
         const rec = state.aiRecommendationsCache[key];
-        if (!Array.isArray(rec?.keep_indices)) return;
+        if (!Array.isArray(rec?.keep_indices) || !rec.keep_indices.length ||
+            !rec.keep_indices.every(i => Number.isInteger(i) && i >= 0 && i < group.files.length)) return;
         group.aiAdvice = rec;
     });
     renderGroups();
@@ -2122,6 +2138,37 @@ async function executeBatch(plan) {
 // AI 连接测试
 // ==============================================================================
 
+let discoveryId = 0;
+
+async function discoverOllama(preferred) {
+    const id = ++discoveryId;
+    const url = document.getElementById('cfg-ollama-url').value.trim();
+    const select = document.getElementById('cfg-ollama-model');
+    const hint = document.getElementById('test-result-ollama');
+    select.disabled = true;
+    select.replaceChildren(new Option('检测模型中…', ''));
+    hint.className = 'test-result hidden';
+    try {
+        const info = await apiCall('/models/ollama', 'POST', {url});
+        if (id !== discoveryId) return;
+        const current = info.models.includes(preferred) ? preferred :
+            (preferred === state.config.ollama?.model_name ? info.selected : '');
+        replaceSelectOptions(select, info.models, current);
+        if (!current) {
+            select.prepend(new Option('请选择模型', ''));
+            select.value = '';
+            hint.className = 'test-result error';
+            setIconText(hint, 'fa-circle-info', info.models.length ? '请选择可用模型' : '没有可用的对话模型');
+        }
+        select.disabled = !info.models.length;
+    } catch {
+        if (id !== discoveryId) return;
+        select.replaceChildren(new Option('Ollama 服务不可用', ''));
+        hint.className = 'test-result error';
+        setIconText(hint, 'fa-circle-info', 'Ollama 服务不可用');
+    }
+}
+
 async function testConnection(provider) {
     const resultEl = document.getElementById(`test-result-${provider}`);
     const statusDot = document.getElementById(`status-dot-${provider}`);
@@ -2148,6 +2195,10 @@ async function testConnection(provider) {
         }
 
         const response = await apiCall('/test-connection', 'POST', testConfig);
+        if (provider === 'ollama' && response.status !== 'ok') {
+            await discoverOllama(testConfig.model_name);
+            throw new Error('请选择可用模型');
+        }
 
         resultEl.className = 'test-result success';
         setIconText(resultEl, 'fa-check-circle', '连接成功！');
@@ -2344,7 +2395,9 @@ function toggleEdit(provider) {
         }
     } else if (provider === 'ollama') {
         document.getElementById('cfg-ollama-url').value = config.url || 'http://127.0.0.1:11434';
-        document.getElementById('cfg-ollama-model').value = config.model_name || '';
+        const url = document.getElementById('cfg-ollama-url');
+        url.onchange = () => discoverOllama('');
+        if (!editEl.classList.contains('hidden')) discoverOllama(config.model_name);
     }
 }
 
@@ -2361,9 +2414,13 @@ async function saveModelConfig(provider) {
         }
     } else if (provider === 'ollama') {
         config = {
-            url: document.getElementById('cfg-ollama-url').value,
+            url: document.getElementById('cfg-ollama-url').value.trim(),
             model_name: document.getElementById('cfg-ollama-model').value
         };
+        if (!config.url || !config.model_name) {
+            showNotification('请选择可用模型', 'warning');
+            return;
+        }
     }
 
     try {

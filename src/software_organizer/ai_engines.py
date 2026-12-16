@@ -272,6 +272,30 @@ def _call_deepseek_http(
     return content
 
 
+def ollama_inventory(url: str, model: str = "") -> Dict[str, Any]:
+    """Discover chat candidates without starting inference or changing settings."""
+    data = _http_json_request(url.strip().rstrip("/") + "/api/tags", {}, timeout=5)
+    models = []
+    for item in data.get("models", []):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("model")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        capabilities = item.get("capabilities")
+        if isinstance(capabilities, list) and capabilities and "completion" not in capabilities:
+            continue
+        if re.search(r"embed|(?:^|/)bge-|translategemma", name, re.I):
+            continue
+        if name not in models:
+            models.append(name)
+    def canonical(name):
+        return name if ":" in name.split("/")[-1] else name + ":latest"
+
+    match = next((m for m in models if canonical(m) == canonical(model.strip())), "")
+    return {"models": models, "selected": match, "connected": bool(match)}
+
+
 def _call_ollama_http(
     engine_config: Dict[str, Any], prompt: str, json_mode: bool = True
 ) -> Any:
@@ -288,6 +312,10 @@ def _call_ollama_http(
     }
     if json_mode:
         payload["format"] = "json"
+
+    # Qwen thinking can exhaust the request timeout on short classification tasks.
+    if model.split("/")[-1].lower().startswith(("qwen3.5:", "qwen3:")):
+        payload["think"] = False
 
     data = _http_json_request(
         f"{base_url}/api/chat",
@@ -1131,6 +1159,35 @@ def compare_versions(v1: Optional[str], v2: Optional[str]) -> int:
     return len(parts1) - len(parts2)
 
 
+def validate_keep_advice(groups, result):
+    """Only accept unambiguous in-range indices; local protection always wins."""
+    valid = []
+    seen = set()
+    rows = result.get("recommendations") if isinstance(result, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        index = row.get("group_index")
+        if type(index) is not int or not 0 <= index < len(groups) or index in seen:
+            continue
+        files = groups[index]["files"]
+        indices = row.get("keep_indices")
+        if not isinstance(indices, list) or not indices or any(
+            type(i) is not int or not 0 <= i < len(files) for i in indices
+        ):
+            continue
+        protected = {i for i, f in enumerate(files) if f.get("retention_protected")
+                     or f.get("locked") or f.get("manual_keep") is True}
+        reason = row.get("reason")
+        valid.append({
+            "group_index": index,
+            "keep_indices": sorted(set(indices) | protected),
+            "reason": reason[:500] if isinstance(reason, str) and not protected else "",
+        })
+        seen.add(index)
+    return {"recommendations": valid}
+
+
 def analyze_duplicate_groups(
     engine_choice: str,
     config: Dict[str, Any],
@@ -1188,7 +1245,8 @@ def analyze_duplicate_groups(
 
 ## Task
 For each group, determine which file is most worth keeping (usually the latest version or the most complete file).
-Never recommend deleting files marked PROTECTED. Respect MANUAL_KEEP and MANUAL_SKIP unless there is a clear risk.
+Include every PROTECTED and MANUAL_KEEP index in keep_indices in addition to the latest version.
+Never recommend deleting protected files. Use only integer indices from the corresponding group.
 
 ## Output (JSON)
 {{
@@ -1202,9 +1260,10 @@ Never recommend deleting files marked PROTECTED. Respect MANUAL_KEEP and MANUAL_
 }}"""
 
     try:
-        return _call_ai_engine(engine_choice, config, prompt, json_mode=True)
-    except Exception as e:
-        return {"error": str(e), "recommendations": []}
+        result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
+        return validate_keep_advice(processed_groups, result)
+    except Exception:
+        return {"error": "AI analysis unavailable", "recommendations": []}
 
 
 def batch_analyze_path_suggestions(

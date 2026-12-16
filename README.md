@@ -56,6 +56,8 @@ The public source release contains code, tests, documentation, and license notic
 
 AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; Ollama uses its local HTTP API. AI suggestions are reviewable and failures fall back to local rules.
 
+Open Ollama settings to discover chat models. Choose a listed model and verify it before saving. Missing models fall back to local rules. Protected versions are added to AI keep suggestions locally.
+
 ## Scope and Safety
 
 File Organizer is a local file-management tool, not a cloud storage service or a background synchronizer. It does not upload files by default. When an AI provider is enabled, the provider may receive file names and non-absolute folder labels needed for suggestions; full local filesystem paths are resolved locally and are not sent in batch path prompts.

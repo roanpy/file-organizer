@@ -38,6 +38,7 @@ from software_organizer.file_ops import (
 )
 from software_organizer.ai_engines import (
     DEFAULT_DEEPSEEK_MODELS,
+    ollama_inventory,
     DEFAULT_GEMINI_MODELS,
     suggest_destination,
     group_software_by_name,
@@ -1629,11 +1630,17 @@ def delete_software_files(request: DeleteRequest):
 @app.post("/api/models/{provider}")
 async def list_models(provider: str, request: ModelRequest):
     """获取可用模型列表"""
+    if provider == "ollama":
+        saved = load_config().get("ollama", {})
+        url = request.url or saved.get("url") or "http://127.0.0.1:11434"
+        try:
+            return await asyncio.to_thread(ollama_inventory, url, saved.get("model_name") or "")
+        except Exception:
+            raise HTTPException(400, "Ollama 服务不可用") from None
     # Fast preset list. Connection testing can refresh Gemini models from the API.
     models = {
         "gemini": DEFAULT_GEMINI_MODELS,
         "deepseek": DEFAULT_DEEPSEEK_MODELS,
-        "ollama": [],  # 需要从 Ollama 服务获取
     }
 
     return {"models": models.get(provider, [])}
@@ -1692,34 +1699,19 @@ async def test_connection(request: Dict[str, Any]):
             if not url:
                 url = "http://127.0.0.1:11434"
 
-            def _ollama_check(ollama_url):
-                import urllib.request
-                import json as json_lib
-
-                req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    if resp.status == 200:
-                        data = json_lib.loads(resp.read().decode("utf-8"))
-                        return [m["name"] for m in data.get("models", [])]
-                return []
-
             try:
-                models = await asyncio.to_thread(_ollama_check, url)
-                if models:
-                    return {
-                        "status": "ok",
-                        "message": "Ollama 服务连接成功",
-                        "models": models,
-                    }
-                else:
-                    raise HTTPException(status_code=400, detail="Ollama 未返回模型列表")
-            except Exception as e:
-                # Handle sub-exceptions properly
-                if isinstance(e, HTTPException):
-                    raise e
-                raise HTTPException(
-                    status_code=400, detail=f"连接 Ollama 失败: {str(e)}"
+                info = await asyncio.to_thread(ollama_inventory, url, model_name or "")
+                if not info["connected"]:
+                    return {"status": "missing", **info}
+                from software_organizer.ai_engines import _call_ollama_http
+
+                await asyncio.to_thread(
+                    _call_ollama_http, {"url": url, "model_name": info["selected"]},
+                    'Return JSON {"ok":true}.',
                 )
+                return {"status": "ok", **info}
+            except Exception:
+                raise HTTPException(400, "Ollama 模型验证失败") from None
         else:
             raise HTTPException(status_code=400, detail="未知的 AI 提供商")
 
@@ -1786,8 +1778,8 @@ async def get_ai_status(verify: bool = False):
                 "models": DEFAULT_DEEPSEEK_MODELS,
             },
             "ollama": {
-                "configured": bool(ollama_url),
-                "connected": bool(ollama_url),
+                "configured": bool(ollama_url and ollama_config.get("model_name")),
+                "connected": bool(ollama_url and ollama_config.get("model_name")),
                 "verified": False,
                 "models": [],
             },
@@ -1841,20 +1833,15 @@ async def get_ai_status(verify: bool = False):
     def check_ollama(conf):
         ollama_config = conf.get("ollama", {})
         ollama_url = ollama_config.get("url", "http://127.0.0.1:11434")
-        status = {"configured": bool(ollama_url), "connected": False, "models": []}
-        if status["configured"]:
+        model = ollama_config.get("model_name") or ""
+        status = {"configured": bool(ollama_url and model), "connected": False, "models": []}
+        if ollama_url:
             try:
-                import urllib.request
-                import json as json_lib
-
-                req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    if resp.status == 200:
-                        data = json_lib.loads(resp.read().decode("utf-8"))
-                        status["connected"] = True
-                        status["models"] = [m["name"] for m in data.get("models", [])]
-            except Exception as e:
-                status["error"] = str(e)[:100]
+                status.update(ollama_inventory(ollama_url, model))
+                if not status["connected"]:
+                    status["error"] = "Ollama 模型不可用"
+            except Exception:
+                status["error"] = "Ollama 服务不可用"
         return status
 
     # Run checks in parallel using threads to avoid blocking the main loop

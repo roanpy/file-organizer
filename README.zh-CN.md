@@ -150,6 +150,8 @@ AI 是辅助增强，不开启也可以正常扫描、匹配、查重、转移�
 - DeepSeek
 - Ollama（本地）
 
+打开 Ollama 配置会自动检测对话模型。请选择可用模型，验证后再保存。模型缺失时使用本地规则；AI 遗漏的受保护版本由本地补回。
+
 Gemini、DeepSeek 和 Ollama 均通过 HTTP API 调用，打包版不需要额外携带对应 Python SDK。自定义 LiteLLM Provider 属于可选扩展，默认打包版不包含。
 
 ### 历史版本保留
