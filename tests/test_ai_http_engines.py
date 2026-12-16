@@ -70,6 +70,26 @@ class AIHttpEnginesTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["model"], "deepseek-v4-flash")
         self.assertEqual(captured["payload"]["response_format"], {"type": "json_object"})
 
+    def test_omlx_discovers_chat_models_and_uses_native_http(self):
+        calls = []
+
+        def fake(url, headers, payload=None, timeout=60):
+            calls.append(url)
+            self.assertEqual(headers, {})
+            if not payload:
+                return {"data": [{"id": "demo", "model_type": "vlm"},
+                                 {"id": "vector", "model_type": "embedding"}]}
+            self.assertEqual(payload["model"], "demo")
+            return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+
+        ai_engines._http_json_request = fake
+        info = ai_engines.omlx_inventory("http://localhost/v1/", "demo")
+        self.assertEqual(info["models"], ["demo"])
+        self.assertTrue(info["connected"])
+        config = {"omlx": {"url": "http://localhost", "model_name": "demo"}}
+        self.assertEqual(ai_engines._call_ai_engine("omlx", config, "test"), {"ok": True})
+        self.assertEqual(calls, ["http://localhost/v1/models", "http://localhost/v1/chat/completions"])
+
     def test_inventory_filters_non_chat_and_does_not_guess(self):
         ai_engines._http_json_request = lambda *a, **kw: {"models": [
             {"name": "chat:latest"}, {"name": "bge-m3:latest"},

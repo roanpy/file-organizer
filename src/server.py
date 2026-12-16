@@ -39,6 +39,7 @@ from software_organizer.file_ops import (
 from software_organizer.ai_engines import (
     DEFAULT_DEEPSEEK_MODELS,
     ollama_inventory,
+    omlx_inventory,
     DEFAULT_GEMINI_MODELS,
     suggest_destination,
     group_software_by_name,
@@ -455,6 +456,7 @@ class ConfigUpdate(BaseModel):
     gemini: Optional[Dict] = None
     deepseek: Optional[Dict] = None
     ollama: Optional[Dict] = None
+    omlx: Optional[Dict] = None
     custom_providers: Optional[Dict] = None
     current_engine: Optional[str] = None
     use_ai: Optional[bool] = None
@@ -572,7 +574,7 @@ async def update_config(config_update: ConfigUpdate):
     save_config(config)
     if any(
         key in update_data
-        for key in ("gemini", "deepseek", "ollama", "custom_providers", "current_engine")
+        for key in ("gemini", "deepseek", "ollama", "omlx", "custom_providers", "current_engine")
     ):
         _ai_status_cache["data"] = None
         _ai_status_cache["time"] = 0
@@ -1630,13 +1632,15 @@ def delete_software_files(request: DeleteRequest):
 @app.post("/api/models/{provider}")
 async def list_models(provider: str, request: ModelRequest):
     """获取可用模型列表"""
-    if provider == "ollama":
-        saved = load_config().get("ollama", {})
-        url = request.url or saved.get("url") or "http://127.0.0.1:11434"
+    if provider in ("omlx", "ollama"):
+        saved = load_config().get(provider, {})
+        default = "http://127.0.0.1:8000/v1" if provider == "omlx" else "http://127.0.0.1:11434"
+        url = request.url or saved.get("url") or default
+        inventory = omlx_inventory if provider == "omlx" else ollama_inventory
         try:
-            return await asyncio.to_thread(ollama_inventory, url, saved.get("model_name") or "")
+            return await asyncio.to_thread(inventory, url, saved.get("model_name") or "")
         except Exception:
-            raise HTTPException(400, "Ollama 服务不可用") from None
+            raise HTTPException(400, "Model service unavailable") from None
     # Fast preset list. Connection testing can refresh Gemini models from the API.
     models = {
         "gemini": DEFAULT_GEMINI_MODELS,
@@ -1695,6 +1699,22 @@ async def test_connection(request: Dict[str, Any]):
                 "models": models,
             }
 
+        elif provider == "omlx":
+            from software_organizer.ai_engines import _call_omlx_http
+
+            try:
+                info = await asyncio.to_thread(omlx_inventory, url, model_name)
+                if not info["connected"]:
+                    return {"status": "missing", **info}
+                reply = await asyncio.to_thread(
+                    _call_omlx_http, {"url": url, "model_name": model_name},
+                    'Return JSON {"ok":true}.',
+                )
+                if not isinstance(reply, dict) or reply.get("ok") is not True:
+                    raise ValueError()
+                return {"status": "ok", **info}
+            except Exception:
+                raise HTTPException(400, "oMLX 模型验证失败") from None
         elif provider == "ollama":
             if not url:
                 url = "http://127.0.0.1:11434"
@@ -1758,6 +1778,9 @@ async def get_ai_status(verify: bool = False):
     """
     config = load_config()
 
+    omlx = config.get("omlx", {})
+    ready = bool(omlx.get("url") and omlx.get("model_name"))
+    local_status = {"configured": ready, "connected": ready, "verified": False, "models": []}
     if not verify:
         gemini_config = config.get("gemini", {})
         deepseek_config = config.get("deepseek", {})
@@ -1777,6 +1800,7 @@ async def get_ai_status(verify: bool = False):
                 "verified": False,
                 "models": DEFAULT_DEEPSEEK_MODELS,
             },
+            "omlx": local_status,
             "ollama": {
                 "configured": bool(ollama_url and ollama_config.get("model_name")),
                 "connected": bool(ollama_url and ollama_config.get("model_name")),
@@ -1848,12 +1872,19 @@ async def get_ai_status(verify: bool = False):
     tasks = [
         asyncio.to_thread(check_gemini, config),
         asyncio.to_thread(check_deepseek, config),
-        asyncio.to_thread(check_ollama, config),
+        asyncio.to_thread(check_ollama, config if config.get("current_engine") != "omlx"
+                          else {"ollama": {"url": ""}}),
     ]
 
     gemini_res, deepseek_res, ollama_res = await asyncio.gather(*tasks)
 
-    result = {"gemini": gemini_res, "deepseek": deepseek_res, "ollama": ollama_res}
+    if ready:
+        try:
+            local_status.update(await asyncio.to_thread(omlx_inventory, omlx["url"], omlx["model_name"]))
+        except Exception:
+            local_status["connected"] = False
+    result = {"gemini": gemini_res, "deepseek": deepseek_res, "ollama": ollama_res,
+              "omlx": local_status}
 
     # Update cache
     _ai_status_cache["data"] = result

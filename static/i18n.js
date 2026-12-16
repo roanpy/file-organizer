@@ -1,6 +1,9 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '本地模型不可用，已使用本地规则': 'Local model unavailable. Using local rules.',
+        '本地模型服务不可用': 'Local model service unavailable',
+        'oMLX 模型验证失败': 'oMLX model verification failed',
         'Ollama 模型不可用，已使用本地规则': 'Ollama model unavailable. Using local rules.',
         'Ollama 服务不可用': 'Ollama service unavailable',
         'Ollama 模型验证失败': 'Ollama model verification failed',
