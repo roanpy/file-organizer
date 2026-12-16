@@ -229,7 +229,7 @@ python -m pip check
 python -m pip list --outdated --format=json
 ```
 
-当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller/Pillow；Gemini、DeepSeek、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、Pillow 12.3.0、pywebview 6.2.1 和 PyInstaller 6.22.0。
+当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller；Gemini、DeepSeek、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、pywebview 6.2.1 和 PyInstaller 6.22.0。
 
 ## 📦 打包构建
 
