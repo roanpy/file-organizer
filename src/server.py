@@ -356,6 +356,32 @@ def _same_product_candidate(source: Dict[str, Any], target: Dict[str, Any]) -> b
     )
 
 
+def _annotate_targets(items):
+    """Use the same retention policy in intake, cleanup and conflict review."""
+    from software_organizer.persistence import annotate_duplicate_retention, get_keep_decision
+
+    items.sort(key=lambda f: (_version_key(f.get("version")), f.get("mtime", 0), f.get("size", 0)), reverse=True)
+    summary = annotate_duplicate_retention(items, items[0]["name"])
+    for item in items:
+        locked = get_keep_decision(item["path"], item["filename"], item["name"]) is True
+        item["locked"] = locked
+        item["manual_keep"] = True if locked else None
+        item["has_keep_rule"] = locked
+        item["is_kept"] = locked or item["retention_protected"]
+        item["size_formatted"] = format_file_size(item.get("size", 0))
+    return summary
+
+
+def _target_policies(files, categories):
+    by_category = {}
+    for item in files:
+        by_category.setdefault(item["category"], []).append(item)
+    for category, items in by_category.items():
+        cross = categories.get(category, {}).get("cross_format_match", False)
+        for group in group_software_by_name(items, cross_format_match=cross).values():
+            _annotate_targets(group)
+
+
 def _apply_keep_recommendations(groups: List[Dict[str, Any]]) -> None:
     """Mark which files should be checked by default in入库 mode."""
     for group in groups:
@@ -868,18 +894,13 @@ def analyze_software(request: AnalyzeRequest):
     # 获取目标软件列表
     target_software = scan_target_software()
 
-    # 优先为目标软件添加分类名称和 Keep 状态（确保后续匹配时对象已增强）
+    _target_policies(target_software, categories)
     for t in target_software:
         t["location"] = "target"
         cat_id = t.get("category")
         if cat_id and cat_id in categories:
             t["category_name"] = categories[cat_id]["name"]
 
-        # 检查该文件是否被标记为保留
-        # 优先使用 path (新版规则), 其次使用 name/filename (兼容旧版)
-        t["is_kept"] = bool(
-            get_keep_decision(t["path"], t.get("filename"), t.get("name"))
-        )
 
     # 为源软件添加增强信息：匹配项、推荐路径、Keep状态
     for s in source_software:
@@ -1252,6 +1273,7 @@ def analyze_software(request: AnalyzeRequest):
                 groups.append(
                     {
                         "software_name": group_name,
+                        "match_source": group_data.get("match_source"),
                         "files": current_group_files,
                         "suggested_path": suggested_path,
                     }
@@ -1327,10 +1349,6 @@ def analyze_duplicates():
     """
     from software_organizer.config import get_categories
     from software_organizer.ai_engines import group_software_by_name
-    from software_organizer.persistence import (
-        annotate_duplicate_retention,
-        get_keep_decision,
-    )
 
     categories = get_categories()
     duplicate_groups = []
@@ -1350,46 +1368,15 @@ def analyze_duplicates():
         # 筛选重复项 (数量 > 1)
         for name_key, items in groups.items():
             if len(items) > 1:
-                items.sort(
-                    key=lambda item: (
-                        bool(item.get("version")),
-                        _version_key(item.get("version")),
-                        item.get("mtime", 0) or 0,
-                        item.get("size", 0) or 0,
-                    ),
-                    reverse=True,
-                )
-
+                retention_summary = _annotate_targets(items)
                 base_name = items[0]["name"]
                 ext = items[0]["extension"]
-                retention_summary = annotate_duplicate_retention(items, base_name)
-
-                # 标记位置为 target (虽然 scan_target_software 也可以推断)
                 for item in items:
                     item["location"] = "target"
                     item["category_name"] = cat_info["name"]
-                    # 补充格式化大小
-                    item["size_formatted"] = format_file_size(item.get("size", 0))
-
-                    # 手动 Keep 规则优先，其次结构化保留策略。
-                    # 硬保护策略（永不清理/目录排除/关键词排除）不能被默认清理覆盖。
-                    manual_keep = get_keep_decision(item["path"], item["filename"])
-                    item["has_keep_rule"] = manual_keep is not None
-                    item["manual_keep"] = manual_keep
-
-                    if item.get("retention_protected"):
-                        item["is_kept"] = True
-                    elif manual_keep is not None:
-                        item["is_kept"] = bool(manual_keep)
-                        item["recommended_keep"] = bool(manual_keep)
-                        item["recommend_reason"] = (
-                            "手动保留" if manual_keep else "手动取消保留"
-                        )
-                    else:
-                        item["is_kept"] = False
 
                 protected_count = sum(
-                    1 for item in items if item.get("retention_protected")
+                    1 for item in items if item["is_kept"]
                 )
                 recommended_count = sum(
                     1
@@ -1538,6 +1525,34 @@ def get_path_suggestion(
 # ==============================================================================
 
 
+def _protected_paths(paths, config):
+    from software_organizer.file_ops import parse_software_name
+    from software_organizer.persistence import get_keep_decision, load_retention_rules
+
+    protected = set()
+    for path in paths:
+        filename = os.path.basename(path)
+        if get_keep_decision(path, filename, parse_software_name(filename)["name"]):
+            protected.add(path)
+    rules = load_retention_rules()
+    if paths and any(rules.get(k) for k in ("software_policies", "protected_directories", "protected_keywords")):
+        targets = scan_target_software()
+        _target_policies(targets, config["categories"])
+        protected.update(item["path"] for item in targets if item["is_kept"])
+    protected_keys = {os.path.realpath(path) for path in protected}
+    return [path for path in paths if os.path.realpath(path) in protected_keys]
+
+
+@app.post("/api/transfer/preview")
+def preview_transfer(request: DeleteRequest):
+    config = load_config()
+    roots = _target_roots(config)
+    if any(not any(_is_path_within(path, root) for root in roots) for path in request.files):
+        raise HTTPException(400, "目标目录未配置")
+    existing = [path for path in request.files if os.path.isfile(path)]
+    return {"existing": existing, "protected": _protected_paths(existing, config)}
+
+
 @app.post("/api/transfer")
 def transfer_software(request: TransferRequest):
     """转移文件"""
@@ -1557,6 +1572,10 @@ def transfer_software(request: TransferRequest):
     if not any(_is_path_within(request.destination, root) for root in _target_roots(config)):
         raise HTTPException(status_code=400, detail="目标目录不在已配置的分类目录中")
 
+    if request.overwrite:
+        targets = [os.path.join(request.destination, os.path.basename(path)) for path in request.files]
+        if _protected_paths(targets, config):
+            raise HTTPException(409, "受保护文件不能覆盖")
     result = batch_move(request.files, request.destination, request.overwrite)
 
     # 记录到数据库
@@ -1578,13 +1597,16 @@ def delete_software_files(request: DeleteRequest):
     if not request.files:
         raise HTTPException(status_code=400, detail="没有选择文件")
 
-    roots = _target_roots(load_config())
+    config = load_config()
+    roots = _target_roots(config)
     if not roots or any(
         not any(_is_path_within(file_path, root) for root in roots)
         for file_path in request.files
     ):
         raise HTTPException(status_code=400, detail="只能清理已配置目标目录中的文件")
 
+    if _protected_paths(request.files, config):
+        raise HTTPException(409, "受保护文件不能删除")
     result = batch_delete(request.files)
 
     # 记录到数据库

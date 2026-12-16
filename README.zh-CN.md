@@ -58,6 +58,7 @@ English first: [README.md](README.md)
 - **本地优先、源码优先**：核心流程在本机运行，Python 依赖精简，前端不依赖框架和外部 CDN。
 - **AI 只是辅助**：Gemini、DeepSeek、Ollama 使用 HTTP 调用，核心功能不需要安装或打包 AI SDK。
 - **操作可审核**：转移和删除受配置目录边界约束；覆盖同名文件必须在确认弹窗中显式选择；转移失败会阻止不安全的旧版清理。
+- **版本锁定**：点击目标文件旁的锁，按路径防止清理和同名覆盖。勾选仅对本批次生效，AI 建议不会替你改选。
 - **自动适配语言**：`zh-*` 系统显示中文，其他系统显示英文；macOS 桌面版优先读取系统首选语言，再使用 Qt、环境变量和浏览器语言兜底，因此即使进程环境是 `C.UTF-8`，`zh-Hans-US` 仍会显示中文。翻译在本地完成，不上传界面内容，也不依赖在线翻译服务。
 
 ## 开发协作
@@ -228,7 +229,7 @@ python -m pip check
 python -m pip list --outdated --format=json
 ```
 
-当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller/Pillow；Gemini、DeepSeek、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、Pillow 12.3.0、pywebview 6.2.1 和 PyInstaller 6.22.0。
+当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller；Gemini、DeepSeek、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、pywebview 6.2.1 和 PyInstaller 6.22.0。
 
 ## 📦 打包构建
 

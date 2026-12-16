@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -14,6 +15,31 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_locked_version_survives_overwrite_and_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox, library = Path(tmp) / "in", Path(tmp) / "out"
+            inbox.mkdir()
+            library.mkdir()
+            source, target = inbox / "Sample.dmg", library / "Sample.dmg"
+            source.write_text("new")
+            target.write_text("old")
+            cfg = {"source_dir": str(inbox), "categories": {"mac": {"target_dir": str(library)}}}
+            request = server.DeleteRequest(files=[str(target)])
+            transfer = server.TransferRequest(files=[str(source)], destination=str(library), overwrite=True)
+            with (
+                patch.object(server, "load_config", return_value=cfg),
+                patch("software_organizer.persistence._keep_rules_cache", {str(target): True}),
+                patch("software_organizer.persistence._retention_rules_cache", {}),
+            ):
+                self.assertEqual(server.preview_transfer(request)["protected"], [str(target)])
+                for action, payload in [(server.transfer_software, transfer),
+                                        (server.delete_software_files, request)]:
+                    with self.assertRaises(HTTPException) as error:
+                        action(payload)
+                    self.assertEqual(error.exception.status_code, 409)
+                self.assertEqual(target.read_text(), "old")
+                self.assertEqual(source.read_text(), "new")
+
     def test_local_api_rejects_untrusted_host_headers(self):
         middleware = next(
             item for item in server.app.user_middleware if item.cls is TrustedHostMiddleware

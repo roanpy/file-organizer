@@ -141,19 +141,32 @@ function syncFileSelectionUI(groupIndex, path, checked) {
 
     const row = checkbox.closest('.file-row');
     if (!row || row.classList.contains('retention-protected')) return;
-    const isDeleteCandidate = row.classList.contains('target') && !checked;
-    row.classList.toggle('delete-candidate', isDeleteCandidate);
-
+    const target = row.classList.contains('target');
+    row.classList.toggle('delete-candidate', target && !checked);
+    row.classList.toggle('skipped-source', !target && !checked);
     const hint = row.querySelector('.file-decision-hint');
-    if (hint && row.classList.contains('target')) {
-        const translate = window.FileOrganizerI18n?.translate || (value => value);
-        const deleteLabels = new Set(['将替换/删除', translate('将替换/删除')]);
-        if (isDeleteCandidate || deleteLabels.has(hint.textContent.trim())) {
-            const label = translate(isDeleteCandidate ? '将替换/删除' : '保留');
-            hint.textContent = label;
-            hint.title = label;
-        }
+    if (hint) {
+        const label = target ? (checked ? '保留' : '待清理') : (checked ? '待入库' : '跳过');
+        hint.textContent = hint.title = window.FileOrganizerI18n?.translate(label) || label;
     }
+}
+
+function versionLabels(files) {
+    if (files.length === 1) return [state.mode === 'analyze' ? '未匹配' : ''];
+    const versions = files.every(f => /^\d+(\.\d+)*$/.test(f.version));
+    if (!versions && files.some(f => f.version || !f.mtime)) return files.map(() => '需核对');
+    const values = files.map(f => versions ? String(f.version).split('.').map(Number) : [f.mtime]);
+    const compare = (a, b) => {
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            const diff = (a[i] || 0) - (b[i] || 0);
+            if (diff) return diff;
+        }
+        return 0;
+    };
+    const newest = values.reduce((a, b) => compare(a, b) > 0 ? a : b);
+    const tied = values.filter(v => !compare(v, newest)).length > 1;
+    return values.map(v => compare(v, newest) < 0 ? (versions ? '旧版' : '较早修改')
+        : tied ? (versions ? '同版本' : '同时修改') : (versions ? '最新版' : '最近修改'));
 }
 
 function formatFileMtime(timestamp) {
@@ -278,7 +291,8 @@ async function toggleAIMode() {
     // 更新 UI
     updateToggleState();
 
-    // 保存状态到后端
+    updateModeIndicator();
+    if (state.mode === 'deduplicate') renderGroups();
     try {
         await apiCall('/config', 'POST', { use_ai: state.useAI });
     } catch (e) {
@@ -1113,7 +1127,8 @@ async function inputManagement() {
         renderGroups();
 
         const matchedGroups = state.analysisGroups.filter(g => g.files.length > 1).length;
-        const methodText = effectiveUseAI ? 'AI 分析' : '规则匹配';
+        const aiCount = state.analysisGroups.filter(g => g.match_source?.startsWith('ai_')).length;
+        const methodText = aiCount ? `AI 辅助 · ${aiCount} / 规则匹配` : '规则匹配';
         showNotification(`${methodText}完成！找到 ${matchedGroups} 个匹配组`, 'success');
 
     } catch (error) {
@@ -1130,18 +1145,9 @@ async function inputManagement() {
 // ==============================================================================
 
 function computeDuplicateGroupCacheKey(group) {
-    const fileSignature = (group.files || [])
-        .map(file => [
-            file.path || '',
-            file.filename || '',
-            file.version || '',
-            file.size || 0,
-            Math.round(file.mtime || 0)
-        ].join('|'))
-        .sort()
-        .join(';');
-
-    return `${group.software_name || ''}:${fileSignature}`;
+    // AI indices refer to this exact order.
+    return JSON.stringify([state.currentEngine, state.config[state.currentEngine]?.model_name,
+        group.software_name, group.files.map(f => [f.path, f.version, f.size, f.mtime, f.locked, f.retention_protected])]);
 }
 
 async function deduplicateFiles() {
@@ -1219,12 +1225,12 @@ async function deduplicateFiles() {
         showNotification(`清理计划已生成：${result.count} 组疑似重复`, 'success');
 
         // ======================================================================
-        // Phase 6: AI 增强 (先显示列表，后台分析)
-        // 逻辑：
-        // 1. 始终加载并应用已缓存的 AI 建议 (不管 AI 开关)
-        // 2. 如果 AI 开启 且 有新的/变化的分组，后台调用 AI 分析
-        // 3. 分析完成后更新 UI
-        // ======================================================================
+        if (!state.useAI) return;
+        if (!isAIProviderReady(state.currentEngine)) {
+            showNotification('AI 未配置，已使用本地规则', 'info');
+            return;
+        }
+        const reviewedGroups = state.analysisGroups;
         (async () => {
             try {
                 const groupHashMap = {}; // {groupIndex: hash}
@@ -1245,21 +1251,11 @@ async function deduplicateFiles() {
 
                 // === 3. 如果有待分析的分组 且 AI 开启，后台分析 ===
                 if (groupsToAnalyze.length > 0 && state.useAI) {
-                    // 更新 UI 提示正在进行 AI 分析 (不阻塞)
-                    const modeIndicator = document.querySelector('.mode-tag');
-                    const originalModeText = modeIndicator?.textContent || '';
-                    if (modeIndicator) {
-                        modeIndicator.innerHTML = `${originalModeText} <span class="ai-analyzing-inline"><i class="fa-solid fa-spinner fa-spin"></i> 分析中(${groupsToAnalyze.length})</span>`;
-                    }
-
                     const aiResult = await apiCall('/analyze/duplicates/ai', 'POST', {
                         groups: groupsToAnalyze
                     });
 
-                    // 恢复模式标签
-                    if (modeIndicator) modeIndicator.textContent = originalModeText;
-
-                    // === 4. 将结果存入缓存 ===
+                    if (!state.useAI || reviewedGroups !== state.analysisGroups) return;
                     const newRecommendations = {};
                     if (aiResult && aiResult.recommendations) {
                         aiResult.recommendations.forEach(rec => {
@@ -1288,7 +1284,8 @@ async function deduplicateFiles() {
                     // === 5. 应用新分析的建议到 UI ===
                     applyAIRecommendationsToUI(groupHashMap);
 
-                    showNotification(`AI 分析完成 (新增 ${groupsToAnalyze.length} 组)`, 'success');
+                    const count = Object.keys(newRecommendations).length;
+                    showNotification(count ? `AI 建议 · ${count}` : '未收到 AI 建议，已保留本地结果', 'info');
                 } else if (Object.keys(state.aiRecommendationsCache).length > 0) {
                     // 有缓存但无新分析
                     const cachedCount = state.analysisGroups.filter((g, i) =>
@@ -1299,7 +1296,9 @@ async function deduplicateFiles() {
                     }
                 }
             } catch (error) {
-                console.error('AI Enrichment Error:', error);
+                if (state.useAI && reviewedGroups === state.analysisGroups) {
+                    showNotification('未收到 AI 建议，已保留本地结果', 'info');
+                }
             }
         })();
 
@@ -1323,68 +1322,15 @@ async function deduplicateFiles() {
  * @param {Object} groupHashMap - {groupIndex: hash} 映射
  */
 function applyAIRecommendationsToUI(groupHashMap) {
+    if (!state.useAI || state.mode !== 'deduplicate') return;
     state.analysisGroups.forEach((group, index) => {
-        const hash = groupHashMap[index];
-        const cachedRec = state.aiRecommendationsCache[hash];
-
-        if (cachedRec) {
-            if (state.mode === 'deduplicate' && Array.isArray(cachedRec.keep_indices)) {
-                const hasManualOrProtected = group.files.some(f =>
-                    f.has_keep_rule || f.retention_protected || typeof f.manual_keep === 'boolean'
-                );
-
-                // AI 只在没有手动/策略保护时接管默认勾选；保护项始终保留。
-                if (!hasManualOrProtected) {
-                    group.files.forEach((file, fileIndex) => {
-                        const key = `${index}|${file.path}`;
-                        const shouldKeep = cachedRec.keep_indices.includes(fileIndex);
-                        if (shouldKeep || file.retention_protected) {
-                            state.selectedToKeep.add(key);
-                        } else {
-                            state.selectedToKeep.delete(key);
-                        }
-
-                        syncFileSelectionUI(index, file.path, state.selectedToKeep.has(key));
-                    });
-                }
-            }
-
-            const groupCard = document.querySelector(`.group-card[data-group="${index}"]`);
-            if (groupCard && !groupCard.querySelector('.ai-recommendation-badge')) {
-                // 1. 添加推荐徽章
-                const header = groupCard.querySelector('.group-header');
-                if (header) {
-                    const badge = document.createElement('div');
-                    badge.className = 'ai-recommendation-badge';
-                    badge.innerHTML = `<i class="fa-solid fa-robot"></i> AI 建议`;
-                    header.appendChild(badge);
-                }
-
-                // 2. 添加理由文本
-                const fileList = groupCard.querySelector('.group-files');
-                if (fileList && cachedRec.reason) {
-                    const reasonDiv = document.createElement('div');
-                    reasonDiv.className = 'ai-reason';
-                    reasonDiv.textContent = `💡 ${cachedRec.reason}`;
-                    groupCard.insertBefore(reasonDiv, fileList);
-                }
-
-                // 3. 高亮推荐文件
-                if (cachedRec.keep_indices && cachedRec.keep_indices.length > 0) {
-                    const fileItems = groupCard.querySelectorAll('.file-item, .file-row');
-                    cachedRec.keep_indices.forEach(idx => {
-                        if (fileItems[idx]) {
-                            fileItems[idx].classList.add('ai-recommended');
-                            const hint = fileItems[idx].querySelector('.file-decision-hint');
-                            if (hint && !hint.textContent.includes('AI')) {
-                                hint.textContent = 'AI 建议保留';
-                            }
-                        }
-                    });
-                }
-            }
-        }
+        const key = groupHashMap[index];
+        if (key !== computeDuplicateGroupCacheKey(group)) return;
+        const rec = state.aiRecommendationsCache[key];
+        if (!Array.isArray(rec?.keep_indices)) return;
+        group.aiAdvice = rec;
     });
+    renderGroups();
 }
 
 // ==============================================================================
@@ -1412,8 +1358,18 @@ function renderGroups() {
         const cardClass = hasTarget ? 'group-card has-match' : 'group-card';
         const isDuplicateGroup = state.mode === 'deduplicate' || group.is_duplicate_group;
         const retentionSummary = group.retention_summary || {};
-        const protectedCount = retentionSummary.protected_count || 0;
-        const deleteCandidateCount = retentionSummary.delete_candidate_count || 0;
+        const labels = versionLabels(group.files);
+        const sources = group.files.filter(f => f.location === 'source');
+        const selected = sources.filter(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
+        const skipCleanup = sources.length && !selected.length;
+        const destinations = new Set(selected.map(f => destinationPathForTransfer({
+            destination: f.chosenTarget || f.recommended_path || group.suggested_path ||
+                state.categories[f.category || 'mac']?.target_dir || '',
+            filename: f.filename
+        })));
+        const advice = state.useAI && group.aiAdvice;
+        const protectedCount = group.files.filter(f => f.locked || f.retention_protected).length;
+        const deleteCandidateCount = group.files.filter(f => f.location === 'target' && !state.selectedToKeep.has(`${groupIndex}|${f.path}`)).length;
         const safeGroupName = escapeHtml(group.software_name || '未命名分组');
 
         // 找到目标目录中已有软件的路径
@@ -1435,6 +1391,7 @@ function renderGroups() {
             <div class="group-header">
                 <div class="group-title">
                     <input type="checkbox" class="group-checkbox"
+                           ${group.files.every(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`)) ? 'checked' : ''}
                            onclick="toggleGroupAll(${groupIndex}, this.checked)">
                     <i class="fa-solid fa-cube"></i>
                     <span class="group-name" title="${safeGroupName}">${safeGroupName}</span>
@@ -1461,13 +1418,16 @@ function renderGroups() {
                 </div>
             </div>
             ${cleanupSummary}
+            ${advice?.reason ? `<div class="ai-reason">AI 建议 · ${escapeHtml(advice.reason)}</div>` : ''}
             <div class="group-files">
                 ${(group.files || []).map((file, fileIndex) => {
             const isSource = file.location === 'source';
             const keepKey = `${groupIndex}|${file.path}`;
             const isSelected = state.selectedToKeep.has(keepKey);
-            const isProtected = Boolean(file.retention_protected);
-            const isDeleteCandidate = !isSource && !isSelected && !isProtected;
+            const isProtected = Boolean(file.retention_protected || file.locked);
+            const lockTitle = file.locked ? '解锁此版本' : '锁定此版本';
+            const conflict = !isSource && destinations.has(file.path);
+            const isDeleteCandidate = !isSource && !isSelected && !isProtected && !conflict && !skipCleanup;
             const locationClass = isSource ? 'source' : 'target';
             const locationLabel = isSource ? '源目录' : '目标目录';
             const rowClass = [
@@ -1475,15 +1435,12 @@ function renderGroups() {
                 locationClass,
                 isProtected ? 'retention-protected' : '',
                 isDeleteCandidate ? 'delete-candidate' : '',
+                isSource && !isSelected ? 'skipped-source' : '',
                 file.recommended_keep ? 'recommended-keep' : ''
             ].filter(Boolean).join(' ');
-            const decisionHint = isProtected
-                ? (file.retention_reason || '受保护')
-                : isDeleteCandidate
-                    ? '将替换/删除'
-                    : isSelected
-                        ? (file.recommend_reason || '保留')
-                        : '';
+            const decisionHint = file.locked ? '已锁定' : isProtected ? '策略保护'
+                : isSource ? (isSelected ? '待入库' : '跳过') : conflict ? '同名待确认'
+                : isSelected ? '保留' : skipCleanup ? '跳过' : '待清理';
             const safeFilename = escapeHtml(file.filename || '');
             const safeFilePath = escapeHtml(file.path || '');
             const safeDecisionHint = escapeHtml(decisionHint);
@@ -1504,7 +1461,7 @@ function renderGroups() {
             const addedPaths = new Set();
 
             // 获取建议路径 (优先使用文件特定的推荐路径，其次是组的推荐路径)
-            const suggestedPath = file.recommended_path || group.suggested_path || '';
+            const suggestedPath = file.chosenTarget || file.recommended_path || group.suggested_path || '';
             const defaultTargetDir = state.categories[categoryId]?.target_dir || '';
 
             // 辅助函数：标准化路径 (移除末尾斜杠)
@@ -1592,6 +1549,7 @@ function renderGroups() {
                         <div class="file-col-target">
                             <select class="inline-target-select" 
                                     id="file-target-${groupIndex}-${fileIndex}"
+                                    onchange="chooseTarget(${groupIndex},${fileIndex},this.value)"
                                     data-path="${safeFilePath}">
                                 ${targetOptions}
                             </select>
@@ -1619,7 +1577,11 @@ function renderGroups() {
                                 <span class="filename" title="${safeFilename}">${safeFilename}</span>
                                 <div class="file-badges">
                                     <span class="category-tag ${categoryClass}">${safeCategoryName}</span>
-                                    ${decisionHint ? `<span class="file-decision-hint" title="${safeDecisionHint}">${safeDecisionHint}</span>` : ''}
+                                    ${labels[fileIndex] ? `<span class="version-state ${labels[fileIndex] === '最新版' || labels[fileIndex] === '最近修改' ? 'newest' : ''}">${labels[fileIndex]}</span>` : ''}
+                                    <span class="file-decision-hint" title="${escapeHtml(file.retention_reason || decisionHint)}">${safeDecisionHint}</span>
+                                    ${!isSource ? `<button class="version-lock" aria-pressed="${!!file.locked}" aria-label="${lockTitle}" title="${lockTitle}" onclick="toggleVersionLock(${groupIndex},${fileIndex},this)"><i class="fa-solid ${file.locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>` : ''}
+                                    ${advice?.keep_indices?.includes(fileIndex) ? '<span class="ai-note">AI 建议保留</span>' : ''}
+                                    ${isSource && !file.chosenTarget && group.match_source === 'ai_enhanced' ? '<span class="ai-note">AI 推荐目录</span>' : ''}
                                 </div>
                             </div>
                         </div>
@@ -1641,119 +1603,41 @@ function renderGroups() {
         </div>
     `}).join('');
 
-    // 默认选中第一个选项（匹配目录优先，否则默认目录）
-    state.analysisGroups.forEach((group, groupIndex) => {
-        group.files.forEach((file, fileIndex) => {
-            if (file.location === 'source') {
-                const select = document.getElementById(`file-target-${groupIndex}-${fileIndex}`);
-                if (select && select.options.length > 0) {
-                    const hasSelectedOption = [...select.options].some(option => option.selected);
-                    if (!hasSelectedOption) {
-                        // 直接选中第一个选项（按构建顺序：匹配目录 > 默认目录）
-                        select.selectedIndex = 0;
-                    }
-                }
-            }
-
-            // 处理 Keep 状态 (从后端获取) - 适用于源文件和目标文件
-            if (file.retention_protected || file.is_kept || (file.recommended_keep && file.manual_keep !== false)) {
-                const key = `${groupIndex}|${file.path}`;
-                state.selectedToKeep.add(key);
-                syncFileSelectionUI(groupIndex, file.path, true);
-            }
-        });
-    });
 }
 
-/**
- * ✅ 稳定方法 - 文件选择状态切换核心逻辑
- * 
- * 关键设计决策：
- * 1. 使用 Composite Key 格式: `${groupIndex}|${path}`
- * 2. 同步逻辑：同一文件在所有组中保持相同选中状态
- * 3. 调用 Keep Rule API 持久化选择
- * 
- * 修改前请确认影响范围！
- */
-async function toggleFileKeep(path, checked, groupIndex) {
-    const key = `${groupIndex}|${path}`;
-    console.log(`[ToggleFileKeep] Group: ${groupIndex}, Path: "${path}", Key: "${key}", Checked: ${checked}`);
-
-    // 同步逻辑：确保同一文件在所有组中的选中状态一致
-    // 如果一个文件出现在多个组（例如通用文件被多个分类匹配），
-    // 那么在一个组中选中它（Keep），应该在所有组中都选中它，防止被意外删除。
-    // 反之亦然。
-
-    // update current key first
-    if (checked) {
-        state.selectedToKeep.add(key);
-    } else {
-        state.selectedToKeep.delete(key);
-    }
-    syncFileSelectionUI(groupIndex, path, checked);
-
-    // sync others
-    state.analysisGroups.forEach((g, gIdx) => {
-        if (gIdx !== groupIndex) {
-            // 检查该组是否也有这个文件 (同一源文件可能出现在多个组)
-            const hasFile = g.files.some(f => f.path === path);
-            if (hasFile) {
-                const otherKey = `${gIdx}|${path}`;
-                if (checked) {
-                    if (!state.selectedToKeep.has(otherKey)) {
-                        state.selectedToKeep.add(otherKey);
-                        // Update UI
-                        syncFileSelectionUI(gIdx, path, true);
-                    }
-                } else {
-                    if (state.selectedToKeep.has(otherKey)) {
-                        state.selectedToKeep.delete(otherKey);
-                        // Update UI
-                        syncFileSelectionUI(gIdx, path, false);
-                    }
-                }
-            }
-        }
-    });
-
-    state.analysisGroups.forEach(group => {
-        group.files?.forEach(file => {
-            if (file.path === path) {
-                file.manual_keep = checked;
-                file.is_kept = checked;
-            }
-        });
-    });
-
-    // 查找对应的文件对象以获取软件名和文件名
-    let softwareName = "";
-    let filename = "";
-
-    // 注意：只在当前组查找
-    const group = state.analysisGroups[groupIndex];
-    if (group) {
+function toggleFileKeep(path, checked, groupIndex) {
+    state.analysisGroups.forEach((group, index) => {
         const file = group.files.find(f => f.path === path);
-        if (file) {
-            softwareName = file.name;
-            filename = file.filename;
-        }
-    }
-
-    // 保存手动保留规则（优先使用文件名，因为包含版本信息且路径无关）
-    try {
-        await apiCall('/rules/keep', 'POST', {
-            filename: filename, // 优先标识
-            file_path: path,
-            keep: checked,
-            software_name: softwareName
-        });
-    } catch (e) {
-        console.error("保存手动保留规则失败:", e);
-    }
-
-    // 更新清理按钮状态
-    updateCleanupButtonState();
+        if (!file || file.locked || file.retention_protected) return;
+        const key = `${index}|${path}`;
+        if (checked) state.selectedToKeep.add(key);
+        else state.selectedToKeep.delete(key);
+        syncFileSelectionUI(index, path, checked);
+    });
     renderGroups();
+}
+
+async function toggleVersionLock(index, position, button) {
+    const groups = state.analysisGroups;
+    const file = groups[index].files[position];
+    const keep = !file.locked;
+    button.disabled = true;
+    try {
+        const result = await apiCall('/rules/keep', 'POST', {file_path: file.path, keep});
+        if (result.status !== 'success') throw new Error();
+        if (groups !== state.analysisGroups) return;
+        groups.forEach((group, i) => group.files.forEach(item => {
+            if (item.path !== file.path) return;
+            item.locked = keep;
+            delete group.aiAdvice;
+            state.selectedToKeep.add(`${i}|${item.path}`);
+        }));
+        renderGroups();
+    } catch {
+        showNotification('锁定状态保存失败', 'error');
+    } finally {
+        button.disabled = false;
+    }
 }
 
 /**
@@ -1786,7 +1670,7 @@ function toggleGroupAll(groupIndex, checked) {
     if (!group || !group.files) return;
 
     group.files.forEach(file => {
-        if (!checked && file.retention_protected) return;
+        if (!checked && (file.retention_protected || file.locked)) return;
         const key = `${groupIndex}|${file.path}`;
         if (checked) {
             state.selectedToKeep.add(key);
@@ -1795,6 +1679,7 @@ function toggleGroupAll(groupIndex, checked) {
         }
         syncFileSelectionUI(groupIndex, file.path, checked);
     });
+    renderGroups();
 }
 
 function getGroupPolicyName(groupIndex) {
@@ -1881,8 +1766,8 @@ window.deleteGroup = deleteGroup;
 // ==============================================================================
 
 function destinationPathForTransfer(item) {
-    const destDir = (item.destination || '').replace(/\/+$/, '');
-    return `${destDir}/${item.filename}`;
+    const sep = item.destination.includes('\\') ? '\\' : '/';
+    return item.destination.replace(/[\\/]+$/, '') + sep + item.filename;
 }
 
 function buildBatchPlan() {
@@ -1891,13 +1776,15 @@ function buildBatchPlan() {
         toDelete: [],
         noTarget: [],
         protectedSkipped: [],
-        removedDeleteTargetCount: 0
+        conflicts: []
     };
     const seenTransfers = new Set();
 
     state.analysisGroups.forEach((group, groupIndex) => {
         if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return;
 
+        const sources = group.files.filter(f => f.location === 'source');
+        const skipCleanup = sources.length && !sources.some(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
         group.files?.forEach((file, fileIndex) => {
             const isSelected = state.selectedToKeep.has(`${groupIndex}|${file.path}`);
 
@@ -1923,34 +1810,39 @@ function buildBatchPlan() {
             }
 
             if (file.location === 'target' || (!file.location && file.path)) {
-                if (file.retention_protected) {
+                if (file.retention_protected || file.locked) {
                     plan.protectedSkipped.push(file.filename);
                     state.selectedToKeep.add(`${groupIndex}|${file.path}`);
                     return;
                 }
 
-                if (!isSelected) {
+                if (!isSelected && !skipCleanup) {
                     plan.toDelete.push(file.path);
                 }
             }
         });
     });
 
-    const transferDestinations = new Set(plan.toTransfer.map(destinationPathForTransfer));
-    const uniqueDeletePaths = [];
-    const seenDeletePaths = new Set();
-    const originalDeleteCount = plan.toDelete.length;
-
-    plan.toDelete.forEach(path => {
-        if (transferDestinations.has(path)) return;
-        if (seenDeletePaths.has(path)) return;
-        uniqueDeletePaths.push(path);
-        seenDeletePaths.add(path);
-    });
-
-    plan.toDelete = uniqueDeletePaths;
-    plan.removedDeleteTargetCount = originalDeleteCount - uniqueDeletePaths.length;
+    const destinations = new Set(plan.toTransfer.map(destinationPathForTransfer));
+    plan.toDelete = [...new Set(plan.toDelete)].filter(path => !destinations.has(path));
     return plan;
+}
+
+async function reviewDestinations(plan) {
+    const paths = plan.toTransfer.map(destinationPathForTransfer);
+    if (new Set(paths).size !== paths.length) throw new Error('多个源文件指向同一目标，请调整目录');
+    if (paths.length) {
+        const result = await apiCall('/transfer/preview', 'POST', {files: paths});
+        const protectedPaths = new Set(result.protected);
+        plan.conflicts = result.existing.filter(path => !protectedPaths.has(path));
+        plan.toTransfer = plan.toTransfer.filter((item, i) => {
+            if (!protectedPaths.has(paths[i])) return true;
+            if (!plan.protectedSkipped.includes(item.filename)) plan.protectedSkipped.push(item.filename);
+            return false;
+        });
+        plan.blocked = protectedPaths.size;
+    }
+    if (plan.blocked || plan.noTarget.length) plan.toDelete = [];
 }
 
 function ensureBatchReviewModal() {
@@ -1973,10 +1865,7 @@ function ensureBatchReviewModal() {
                 <div id="batch-review-summary"></div>
             </div>
             <div class="modal-footer">
-                <label class="batch-overwrite-toggle">
-                    <input type="checkbox" id="batch-overwrite-existing">
-                    <span>覆盖同名文件</span>
-                </label>
+                <button id="batch-overwrite-existing" class="btn-secondary">覆盖并执行</button>
                 <div class="batch-review-actions">
                     <button id="batch-review-cancel" class="btn-secondary">取消</button>
                     <button id="batch-review-confirm" class="btn-primary">
@@ -2029,9 +1918,13 @@ function renderBatchReviewSummary(plan) {
             <div class="batch-review-stat"><strong>${plan.protectedSkipped.length}</strong><span>受保护跳过</span></div>
             <div class="batch-review-stat"><strong>${plan.noTarget.length}</strong><span>未选目标</span></div>
         </div>
-        ${plan.removedDeleteTargetCount > 0 ? `
+        ${plan.conflicts.length ? `
             <div class="batch-review-section">
-                已自动移除 ${plan.removedDeleteTargetCount} 个转移目标路径的删除项，避免覆盖入库时误删新文件。
+                <h4>同名冲突 · ${plan.conflicts.length}</h4>
+                ${plan.toDelete.length ? '<p>跳过同名文件时，本批次不清理旧版。</p>' : ''}
+                <div class="batch-review-list">${plan.conflicts.map(path =>
+                    `<div class="batch-review-item warning"><i class="fa-solid fa-copy"></i><span>${escapeHtml(path)}</span></div>`
+                ).join('')}</div>
             </div>
         ` : ''}
         ${deletePreview ? `
@@ -2066,12 +1959,14 @@ function showBatchReviewDialog(plan) {
         const previousFocus = document.activeElement;
 
         summary.innerHTML = renderBatchReviewSummary(plan);
-        overwriteInput.checked = false;
-        overwriteInput.disabled = plan.toTransfer.length === 0;
-        overwriteInput.closest('.batch-overwrite-toggle')?.classList.toggle('disabled', plan.toTransfer.length === 0);
+        overwriteInput.hidden = !plan.conflicts.length;
+        overwriteInput.textContent = `覆盖并执行 (${plan.conflicts.length})`;
+        confirmBtn.textContent = plan.conflicts.length ? '跳过同名并执行' : '执行';
+        confirmBtn.hidden = !!plan.conflicts.length && plan.conflicts.length === plan.toTransfer.length;
 
         const cleanup = (result) => {
             modal.classList.add('hidden');
+            overwriteInput.removeEventListener('click', onOverwrite);
             confirmBtn.removeEventListener('click', onConfirm);
             cancelBtn.removeEventListener('click', onCancel);
             closeBtn.removeEventListener('click', onCancel);
@@ -2081,7 +1976,8 @@ function showBatchReviewDialog(plan) {
             resolve(result);
         };
 
-        const onConfirm = () => cleanup({ overwrite: overwriteInput.checked });
+        const onOverwrite = () => cleanup({overwrite: true});
+        const onConfirm = () => cleanup({overwrite: false});
         const onCancel = () => cleanup(null);
         const onBackdrop = event => {
             if (event.target === modal) cleanup(null);
@@ -2090,6 +1986,7 @@ function showBatchReviewDialog(plan) {
             if (event.key === 'Escape') cleanup(null);
         };
 
+        overwriteInput.addEventListener('click', onOverwrite);
         confirmBtn.addEventListener('click', onConfirm);
         cancelBtn.addEventListener('click', onCancel);
         closeBtn.addEventListener('click', onCancel);
@@ -2106,7 +2003,21 @@ async function batchProcess() {
         return;
     }
 
-    const plan = buildBatchPlan();
+    if (state.processing || state.isAnalyzing) return;
+    state.processing = true;
+    try {
+        const groups = state.analysisGroups;
+        const plan = buildBatchPlan();
+        await reviewDestinations(plan);
+        if (groups === state.analysisGroups) await executeBatch(plan);
+    } catch (error) {
+        showNotification(error.message, 'error');
+    } finally {
+        state.processing = false;
+    }
+}
+
+async function executeBatch(plan) {
 
     if (plan.toTransfer.length === 0 && plan.toDelete.length === 0) {
         if (plan.noTarget.length > 0) {
@@ -2128,17 +2039,24 @@ async function batchProcess() {
     let failedTransfer = [];
     let skippedExisting = [];
 
+    const conflicts = new Set(plan.conflicts);
     for (const item of plan.toTransfer) {
+        const conflict = conflicts.has(destinationPathForTransfer(item));
+        if (conflict && !overwrite) {
+            skippedExisting.push(item.filename);
+            continue;
+        }
         try {
             const result = await apiCall('/transfer', 'POST', {
                 files: [item.path],
                 destination: item.destination,
-                overwrite: overwrite
+                overwrite: conflict && overwrite
             });
 
             // 检查返回结果
             if (result.success && result.success.length > 0) {
                 successTransfer++;
+                item.done = true;
             } else if (result.failed && result.failed.length > 0) {
                 const failure = result.failed[0];
                 if (!overwrite && failure.code === 'target_exists') {
@@ -2185,43 +2103,20 @@ async function batchProcess() {
         showNotification(`处理完成: 转移 ${successTransfer} 成功${skippedText}, ${failedTransfer.length} 失败${deleteFailedText}${skippedDeleteText}${details ? `\n${details}` : ''}`, 'warning');
     } else if (skippedExisting.length > 0) {
         console.log('目标已存在，已跳过:', skippedExisting);
-        showNotification(`转移完成: ${successTransfer} 成功, ${skippedExisting.length} 个目标已存在并跳过${skippedDeleteText}；如需替换，请在确认弹窗勾选“覆盖同名文件”`, 'warning');
+        showNotification(`转移完成: ${successTransfer} 成功, ${skippedExisting.length} 个目标已存在并跳过${skippedDeleteText}`, 'warning');
     } else {
         showNotification(`处理完成！转移: ${successTransfer} | 删除: ${successDelete}`, 'success');
     }
 
-    // 记录打钩的目标文件到 keep_rules（以便下次自动勾选）
-    const keptTargetFiles = [];
-    state.analysisGroups.forEach((group, groupIndex) => {
-        group.files?.forEach(file => {
-            if (file.location === 'target' && state.selectedToKeep.has(`${groupIndex}|${file.path}`)) {
-                keptTargetFiles.push({
-                    path: file.path,  // 文件路径
-                    filename: file.filename, // 文件名（关键）
-                    name: file.name   // 分组名称
-                });
-            }
-        });
-    });
 
-    // 批量保存 keep_rules（使用文件名优先）
-    for (const fileInfo of keptTargetFiles) {
-        try {
-            await apiCall('/rules/keep', 'POST', {
-                filename: fileInfo.filename, // 优先标识
-                file_path: fileInfo.path,
-                keep: true,
-                software_name: fileInfo.name
-            });
-        } catch (e) {
-            console.error('保存 keep 规则失败:', e);
+    if (failedTransfer.length || skippedExisting.length) {
+        for (const item of plan.toTransfer) {
+            if (item.done) toggleFileKeep(item.path, false);
         }
+        return;
     }
-
     await loadSourceSoftware();
 }
-
-// ==============================================================================
 
 // ==============================================================================
 // AI 连接测试
@@ -2693,6 +2588,11 @@ function bindEvents() {
 window.deduplicateFiles = deduplicateFiles;
 window.batchProcess = batchProcess;
 window.toggleFileKeep = toggleFileKeep;
+window.toggleVersionLock = toggleVersionLock;
+window.chooseTarget = (index, position, value) => {
+    state.analysisGroups[index].files[position].chosenTarget = value;
+    renderGroups();
+};
 window.toggleGroupAll = toggleGroupAll;
 window.setSoftwareRetention = setSoftwareRetention;
 window.resetSoftwareRetention = resetSoftwareRetention;
