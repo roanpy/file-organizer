@@ -1789,6 +1789,7 @@ function destinationPathForTransfer(item) {
 
 function buildBatchPlan() {
     const plan = {
+        scanned: new Map(),
         toTransfer: [],
         toDelete: [],
         noTarget: [],
@@ -1796,13 +1797,20 @@ function buildBatchPlan() {
         conflicts: []
     };
     const seenTransfers = new Set();
+    const retained = new Set();
+    const cleanupGroups = [];
 
     state.analysisGroups.forEach((group, groupIndex) => {
-        if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return;
+        if (state.deletedGroups?.has(groupIndex)) {
+            group.files.forEach(file => retained.add(file.path));
+            return;
+        }
 
         const sources = group.files.filter(f => f.location === 'source');
+        if (!sources.length && group.files.length) cleanupGroups.push(group);
         const skipCleanup = sources.length && !sources.some(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
         group.files?.forEach((file, fileIndex) => {
+            if (file.revision) plan.scanned.set(file.path, file.revision);
             const isSelected = state.selectedToKeep.has(`${groupIndex}|${file.path}`);
 
             if (file.location === 'source') {
@@ -1827,6 +1835,9 @@ function buildBatchPlan() {
             }
 
             if (file.location === 'target' || (!file.location && file.path)) {
+                if (isSelected || skipCleanup || file.retention_protected || file.locked) {
+                    retained.add(file.path);
+                }
                 if (file.retention_protected || file.locked) {
                     plan.protectedSkipped.push(file.filename);
                     state.selectedToKeep.add(`${groupIndex}|${file.path}`);
@@ -1841,7 +1852,11 @@ function buildBatchPlan() {
     });
 
     const destinations = new Set(plan.toTransfer.map(destinationPathForTransfer));
-    plan.toDelete = [...new Set(plan.toDelete)].filter(path => !destinations.has(path));
+    const deletions = new Set(plan.toDelete.filter(path => !destinations.has(path) && !retained.has(path)));
+    if (cleanupGroups.some(group => group.files.every(file => deletions.has(file.path)))) {
+        throw new Error('清理前请为每个分组至少勾选一个保留版本');
+    }
+    plan.toDelete = [...deletions];
     return plan;
 }
 
@@ -1855,8 +1870,10 @@ async function reviewDestinations(plan) {
         const result = await apiCall('/transfer/preview', 'POST', {files, sources});
         plan.sourceRevisions = result.source_revisions;
         plan.revisions = result.revisions;
-        if (sources.some(path => !plan.sourceRevisions?.[path] || plan.sourceRevisions[path] === 'missing') ||
-            files.some(path => !plan.revisions?.[path]) ||
+        const changed = (path, revision) => !revision ||
+            (plan.scanned.has(path) && plan.scanned.get(path) !== revision);
+        if (sources.some(path => changed(path, plan.sourceRevisions?.[path]) || plan.sourceRevisions[path] === 'missing') ||
+            files.some(path => changed(path, plan.revisions?.[path])) ||
             plan.toDelete.some(path => plan.revisions[path] === 'missing')) {
             throw new Error('文件已变化，请重新扫描后再处理');
         }

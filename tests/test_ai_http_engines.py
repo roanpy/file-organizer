@@ -175,6 +175,22 @@ class AIHttpEnginesTest(unittest.TestCase):
         )
         self.assertEqual(result["suggestions"][0]["source_path"], "/source/Tool.dmg")
 
+    def test_conflicting_and_unlisted_ai_destinations_fall_back_per_item(self):
+        items = [{"filename": str(i), "path": str(i)} for i in range(1, 6)]
+        ai_engines._call_ai_engine = lambda *a, **kw: {"suggestions": [
+            None,
+            {"item_id": "ITEM_001", "suggested_path": "DIR_001"},
+            {"item_id": "ITEM_001", "suggested_path": "ROOT"},
+            {"item_id": "ITEM_002", "suggested_path": "/unlisted"},
+            {"item_id": "ITEM_003", "filename": "2", "suggested_path": "DIR_001"},
+            {"item_id": "ITEM_999", "filename": "3", "suggested_path": "DIR_001"},
+            {"filename": "4", "suggested_path": "DIR_001"},
+            {"item_id": "ITEM_005", "suggested_path": "ROOT"},
+        ]}
+        result = ai_engines.batch_analyze_path_suggestions("omlx", {}, items, ["/tools"])
+        self.assertEqual([(s["filename"], s["suggested_path"]) for s in result["suggestions"]],
+                         [("4", "/tools"), ("5", "ROOT")])
+
     def test_batch_path_suggestions_keep_duplicate_filenames_distinct(self):
         def fake_call(engine, config, prompt, json_mode=True):
             return {

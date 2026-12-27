@@ -112,6 +112,17 @@ assert.equal(state.selectedToKeep.has('0|/out/a'), false);
 group.files.reverse();
 assert.notEqual(context.computeDuplicateGroupCacheKey(group), key);
 async function checkReview() {
+    const original = state.analysisGroups;
+    const shared = {location:'target', path:'/out/shared', filename:'shared'};
+    const other = {location:'target', path:'/out/other', filename:'other'};
+    state.analysisGroups = [{files:[shared, other]}];
+    assert.throws(() => context.buildBatchPlan(), /至少勾选/);
+    state.selectedToKeep.add('0|/out/other');
+    assert.deepEqual(Array.from(context.buildBatchPlan().toDelete), ['/out/shared']);
+    state.analysisGroups.push({files:[shared, other]});
+    state.selectedToKeep.add('1|/out/shared');
+    assert.equal(context.buildBatchPlan().toDelete.length, 0);
+    state.analysisGroups = original;
     const review = context.buildBatchPlan();
     review.toDelete = Array.from({length: 11}, (_, i) => '/out/old-' + i);
     context.apiCall = async (_, method, {files, sources}) => ({
@@ -119,6 +130,11 @@ async function checkReview() {
         existing: files, protected: ['/out/old-0'],
         revisions: Object.fromEntries(files.map(path => [path, 'revision']))
     });
+    for (const path of ['/in/a', '/out/a', '/out/old-1']) {
+        review.scanned.set(path, 'before-sync');
+        await assert.rejects(context.reviewDestinations(review), /文件已变化/);
+        review.scanned.clear();
+    }
     await context.reviewDestinations(review);
     assert.deepEqual(Array.from(review.conflicts), ['/out/a']);
     assert.equal(review.toDelete.length, 10);

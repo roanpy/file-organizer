@@ -16,9 +16,12 @@ from typing import Any, Dict, Optional
 from .config import save_history_item
 
 
-def file_revision(path: str) -> str:
-    info = os.stat(path, follow_symlinks=False)
+def revision_from_stat(info: os.stat_result) -> str:
     return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def file_revision(path: str) -> str:
+    return revision_from_stat(os.stat(path, follow_symlinks=False))
 
 
 def move_software(
