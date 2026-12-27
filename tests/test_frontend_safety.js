@@ -111,4 +111,31 @@ assert.equal(group.aiAdvice.keep_indices[0], 1);
 assert.equal(state.selectedToKeep.has('0|/out/a'), false);
 group.files.reverse();
 assert.notEqual(context.computeDuplicateGroupCacheKey(group), key);
-console.log('Frontend safety checks passed.');
+async function checkReview() {
+    const review = context.buildBatchPlan();
+    review.toDelete = Array.from({length: 11}, (_, i) => '/out/old-' + i);
+    context.apiCall = async (_, method, {files}) => ({
+        existing: files, protected: ['/out/old-0'],
+        revisions: Object.fromEntries(files.map(path => [path, 'revision']))
+    });
+    await context.reviewDestinations(review);
+    assert.deepEqual(Array.from(review.conflicts), ['/out/a']);
+    assert.equal(review.toDelete.length, 10);
+    assert.ok(review.protectedSkipped.includes('old-0'));
+    assert.ok(context.renderBatchReviewSummary(review).includes('old-10'));
+    context.showBatchReviewDialog = async () => ({overwrite: true});
+    context.showNotification = () => {};
+    context.loadSourceSoftware = async () => {};
+    const calls = [];
+    context.apiCall = async (url, method, data) => {
+        calls.push(url);
+        for (const path of url === '/transfer' ? ['/out/a'] : data.files) {
+            assert.equal(data.expected[path], 'revision');
+        }
+        return {success: [{}], failed: []};
+    };
+    await context.executeBatch(review);
+    assert.deepEqual(calls, ['/transfer', '/delete']);
+}
+checkReview().then(() => console.log('Frontend safety checks passed.'))
+    .catch(error => { console.error(error); process.exitCode = 1; });

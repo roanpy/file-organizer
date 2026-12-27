@@ -493,12 +493,14 @@ class TransferRequest(BaseModel):
     files: List[str]
     destination: str
     overwrite: bool = False
+    expected: Optional[Dict[str, str]] = None
 
 
 class DeleteRequest(BaseModel):
     """Deletion request."""
 
     files: List[str]
+    expected: Optional[Dict[str, str]] = None
 
 
 class BrowseRequest(BaseModel):
@@ -1592,13 +1594,34 @@ def _protected_paths(paths, config):
     return [path for path in paths if os.path.realpath(path) in protected_keys]
 
 
+def _file_revision(path):
+    # Metadata only: preview must not download cloud file contents.
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        raise HTTPException(409, "无法核对文件，请检查目录后重新扫描") from None
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def _check_revisions(paths, expected):
+    if expected is None:  # Older clients do not send a preview.
+        return
+    for path in paths:
+        if expected.get(path) != _file_revision(path):
+            raise HTTPException(409, "文件已变化，请重新扫描后再处理")
+
+
 @app.post("/api/transfer/preview")
 def preview_transfer(request: DeleteRequest):
     config = load_config()
     roots = _target_roots(config)
     files = [_managed_path(path, roots) for path in request.files]
+    revisions = {path: _file_revision(path) for path in files}
     existing = [path for path in files if os.path.isfile(path)]
-    return {"existing": existing, "protected": _protected_paths(existing, config)}
+    return {"existing": existing, "protected": _protected_paths(existing, config),
+            "revisions": revisions}
 
 
 @app.post("/api/transfer")
@@ -1619,6 +1642,7 @@ def transfer_software(request: TransferRequest):
     if request.overwrite:
         if _protected_paths(targets, config):
             raise HTTPException(409, "受保护文件不能覆盖")
+    _check_revisions(targets, request.expected)
     result = batch_move(files, destination, request.overwrite)
 
     # 记录到数据库
@@ -1645,6 +1669,7 @@ def delete_software_files(request: DeleteRequest):
     files = [_managed_path(path, roots) for path in request.files]
     if _protected_paths(files, config):
         raise HTTPException(409, "受保护文件不能删除")
+    _check_revisions(files, request.expected)
     result = batch_delete(files)
 
     # 记录到数据库

@@ -6994,6 +6994,12 @@ label {
 
 #batch-review-modal .batch-review-list {
     max-height: 180px;
+    grid-auto-rows: max-content;
+}
+
+#batch-review-modal .batch-review-item span {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 #confirmation-modal .modal-content {

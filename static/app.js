@@ -1843,18 +1843,30 @@ function buildBatchPlan() {
 async function reviewDestinations(plan) {
     const paths = plan.toTransfer.map(destinationPathForTransfer);
     if (new Set(paths).size !== paths.length) throw new Error('多个源文件指向同一目标，请调整目录');
-    if (paths.length) {
-        const result = await apiCall('/transfer/preview', 'POST', {files: paths});
+    if (plan.noTarget.length) plan.toDelete = [];
+    const files = [...paths, ...plan.toDelete];
+    if (files.length) {
+        const result = await apiCall('/transfer/preview', 'POST', {files});
+        plan.revisions = result.revisions;
+        if (files.some(path => !plan.revisions?.[path]) ||
+            plan.toDelete.some(path => plan.revisions[path] === 'missing')) {
+            throw new Error('文件已变化，请重新扫描后再处理');
+        }
         const protectedPaths = new Set(result.protected);
-        plan.conflicts = result.existing.filter(path => !protectedPaths.has(path));
+        const existing = new Set(result.existing);
+        plan.conflicts = paths.filter(path => existing.has(path) && !protectedPaths.has(path));
+        plan.toDelete = plan.toDelete.filter(path => {
+            if (!protectedPaths.has(path)) return true;
+            plan.protectedSkipped.push(path.split(/[\\/]/).pop());
+            return false;
+        });
         plan.toTransfer = plan.toTransfer.filter((item, i) => {
             if (!protectedPaths.has(paths[i])) return true;
             if (!plan.protectedSkipped.includes(item.filename)) plan.protectedSkipped.push(item.filename);
             return false;
         });
-        plan.blocked = protectedPaths.size;
+        if (paths.some(path => protectedPaths.has(path))) plan.toDelete = [];
     }
-    if (plan.blocked || plan.noTarget.length) plan.toDelete = [];
 }
 
 function ensureBatchReviewModal() {
@@ -1895,8 +1907,8 @@ function ensureBatchReviewModal() {
 }
 
 function renderBatchReviewSummary(plan) {
-    const deletePreview = plan.toDelete.slice(0, 8).map(path => {
-        const filename = path.split('/').pop() || path;
+    const deletePreview = plan.toDelete.map(path => {
+        const filename = path.split(/[\\/]/).pop() || path;
         return `
             <div class="batch-review-item delete" title="${escapeHtml(path)}">
                 <i class="fa-solid fa-trash-can"></i>
@@ -1919,7 +1931,6 @@ function renderBatchReviewSummary(plan) {
             <em>保留</em>
         </div>`
     ).join('');
-    const extraDeleteCount = Math.max(0, plan.toDelete.length - 8);
     const extraNoTargetCount = Math.max(0, plan.noTarget.length - 6);
     const extraProtectedCount = Math.max(0, plan.protectedSkipped.length - 6);
 
@@ -1942,7 +1953,7 @@ function renderBatchReviewSummary(plan) {
         ${deletePreview ? `
             <div class="batch-review-section">
                 <h4>待清理文件预览</h4>
-                <div class="batch-review-list">${deletePreview}${extraDeleteCount ? `<div class="batch-review-more">还有 ${extraDeleteCount} 个未显示</div>` : ''}</div>
+                <div class="batch-review-list" tabindex="0">${deletePreview}</div>
             </div>
         ` : ''}
         ${noTargetPreview ? `
@@ -2053,7 +2064,8 @@ async function executeBatch(plan) {
 
     const conflicts = new Set(plan.conflicts);
     for (const item of plan.toTransfer) {
-        const conflict = conflicts.has(destinationPathForTransfer(item));
+        const target = destinationPathForTransfer(item);
+        const conflict = conflicts.has(target);
         if (conflict && !overwrite) {
             skippedExisting.push(item.filename);
             continue;
@@ -2062,7 +2074,8 @@ async function executeBatch(plan) {
             const result = await apiCall('/transfer', 'POST', {
                 files: [item.path],
                 destination: item.destination,
-                overwrite: conflict && overwrite
+                overwrite: conflict && overwrite,
+                expected: {[target]: plan.revisions[target]}
             });
 
             // 检查返回结果
@@ -2093,7 +2106,10 @@ async function executeBatch(plan) {
             skippedDelete = plan.toDelete.length;
         } else {
             try {
-                const result = await apiCall('/delete', 'POST', { files: plan.toDelete });
+                const result = await apiCall('/delete', 'POST', {
+                    files: plan.toDelete,
+                    expected: Object.fromEntries(plan.toDelete.map(path => [path, plan.revisions[path]]))
+                });
                 successDelete = result.success?.length || 0;
                 failedDelete = result.failed || [];
             } catch (e) {
