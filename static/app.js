@@ -1846,9 +1846,12 @@ async function reviewDestinations(plan) {
     if (plan.noTarget.length) plan.toDelete = [];
     const files = [...paths, ...plan.toDelete];
     if (files.length) {
-        const result = await apiCall('/transfer/preview', 'POST', {files});
+        const sources = plan.toTransfer.map(item => item.path);
+        const result = await apiCall('/transfer/preview', 'POST', {files, sources});
+        plan.sourceRevisions = result.source_revisions;
         plan.revisions = result.revisions;
-        if (files.some(path => !plan.revisions?.[path]) ||
+        if (sources.some(path => !plan.sourceRevisions?.[path] || plan.sourceRevisions[path] === 'missing') ||
+            files.some(path => !plan.revisions?.[path]) ||
             plan.toDelete.some(path => plan.revisions[path] === 'missing')) {
             throw new Error('文件已变化，请重新扫描后再处理');
         }
@@ -2075,7 +2078,8 @@ async function executeBatch(plan) {
                 files: [item.path],
                 destination: item.destination,
                 overwrite: conflict && overwrite,
-                expected: {[target]: plan.revisions[target]}
+                expected: {[target]: plan.revisions[target]},
+                expected_sources: {[item.path]: plan.sourceRevisions[item.path]}
             });
 
             // 检查返回结果
