@@ -5940,7 +5940,7 @@ label {
 
 .group-card .group-name {
     font-weight: 600;
-    font-size: 1.1rem;
+    font-size: 1.025rem;
     color: var(--text-main);
     min-width: 80px;
     overflow: hidden;
@@ -6256,7 +6256,7 @@ label {
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 650;
-    font-size: 0.95rem;
+    font-size: 0.875rem;
     color: var(--text-main);
     line-height: 1.2;
 }
@@ -6349,6 +6349,7 @@ label {
     flex-shrink: 0;
 }
 
+.group-card .version-tag { font-size: 0.75rem; }
 .group-card .group-header {
     background: rgba(255,255,255,.035);
 }
