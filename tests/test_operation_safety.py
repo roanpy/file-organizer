@@ -15,6 +15,36 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_changed_source_cannot_replace_reviewed_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox, library = Path(tmp) / "in", Path(tmp) / "out"
+            inbox.mkdir()
+            library.mkdir()
+            source, target = inbox / "demo.txt", library / "demo.txt"
+            source.write_text("reviewed")
+            target.write_text("original")
+            cfg = {"source_dir": str(inbox), "categories": {"docs": {"target_dir": str(library)}}}
+            preview = server.PreviewRequest(files=[str(target)], sources=[str(source)])
+            with (
+                patch.object(server, "load_config", return_value=cfg),
+                patch("software_organizer.persistence._keep_rules_cache", {}),
+                patch("software_organizer.persistence._retention_rules_cache", {}),
+            ):
+                result = server.preview_transfer(preview)
+                source.write_text("changed after review")
+                move = server.TransferRequest(files=[str(source)], destination=str(library),
+                                              overwrite=True, expected=result["revisions"],
+                                              expected_sources=result["source_revisions"])
+                with self.assertRaises(HTTPException) as error:
+                    server.transfer_software(move)
+                self.assertEqual(error.exception.status_code, 409)
+                self.assertEqual(target.read_text(), "original")
+                self.assertEqual(source.read_text(), "changed after review")
+                preview.sources = [str(target)]
+                with self.assertRaises(HTTPException) as error:
+                    server.preview_transfer(preview)
+                self.assertEqual(error.exception.status_code, 400)
+
     def test_changed_sync_target_stops_overwrite_and_entire_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox, library = Path(tmp) / "in", Path(tmp) / "library"

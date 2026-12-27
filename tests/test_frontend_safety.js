@@ -114,7 +114,8 @@ assert.notEqual(context.computeDuplicateGroupCacheKey(group), key);
 async function checkReview() {
     const review = context.buildBatchPlan();
     review.toDelete = Array.from({length: 11}, (_, i) => '/out/old-' + i);
-    context.apiCall = async (_, method, {files}) => ({
+    context.apiCall = async (_, method, {files, sources}) => ({
+        source_revisions: Object.fromEntries(sources.map(path => [path, 'source-version'])),
         existing: files, protected: ['/out/old-0'],
         revisions: Object.fromEntries(files.map(path => [path, 'revision']))
     });
@@ -129,6 +130,7 @@ async function checkReview() {
     const calls = [];
     context.apiCall = async (url, method, data) => {
         calls.push(url);
+        if (url === '/transfer') assert.equal(data.expected_sources['/in/a'], 'source-version');
         for (const path of url === '/transfer' ? ['/out/a'] : data.files) {
             assert.equal(data.expected[path], 'revision');
         }

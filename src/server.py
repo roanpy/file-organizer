@@ -494,6 +494,7 @@ class TransferRequest(BaseModel):
     destination: str
     overwrite: bool = False
     expected: Optional[Dict[str, str]] = None
+    expected_sources: Optional[Dict[str, str]] = None
 
 
 class DeleteRequest(BaseModel):
@@ -501,6 +502,10 @@ class DeleteRequest(BaseModel):
 
     files: List[str]
     expected: Optional[Dict[str, str]] = None
+
+
+class PreviewRequest(DeleteRequest):
+    sources: Optional[List[str]] = None
 
 
 class BrowseRequest(BaseModel):
@@ -1614,14 +1619,18 @@ def _check_revisions(paths, expected):
 
 
 @app.post("/api/transfer/preview")
-def preview_transfer(request: DeleteRequest):
+def preview_transfer(request: PreviewRequest):
     config = load_config()
     roots = _target_roots(config)
     files = [_managed_path(path, roots) for path in request.files]
     revisions = {path: _file_revision(path) for path in files}
+    sources = [_managed_path(path, [config.get("source_dir", "")])
+               for path in (getattr(request, "sources", None) or [])]
+    if any(not os.path.isfile(path) for path in sources):
+        raise HTTPException(409, "文件已变化，请重新扫描后再处理")
     existing = [path for path in files if os.path.isfile(path)]
     return {"existing": existing, "protected": _protected_paths(existing, config),
-            "revisions": revisions}
+            "revisions": revisions, "source_revisions": {p: _file_revision(p) for p in sources}}
 
 
 @app.post("/api/transfer")
@@ -1643,6 +1652,7 @@ def transfer_software(request: TransferRequest):
         if _protected_paths(targets, config):
             raise HTTPException(409, "受保护文件不能覆盖")
     _check_revisions(targets, request.expected)
+    _check_revisions(files, request.expected_sources)
     result = batch_move(files, destination, request.overwrite)
 
     # 记录到数据库
