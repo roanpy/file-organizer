@@ -34,21 +34,26 @@ def move_software(
     Returns:
         Operation results dictionary.
     """
-    if not os.path.isfile(source_path):
-        return {"success": False, "error": f"Source file does not exist: {source_path}"}
+    if new_filename and (new_filename in (".", "..") or "/" in new_filename or "\\" in new_filename
+                         or os.path.splitdrive(new_filename)[0] or "\x00" in new_filename):
+        return {"success": False, "error": "Invalid target filename"}
+    if os.path.islink(source_path) or not os.path.isfile(source_path):
+        return {"success": False, "error": "Source file does not exist"}
 
     if not os.path.isdir(destination_dir):
         try:
             os.makedirs(destination_dir)
-        except OSError as e:
+        except OSError:
             return {
                 "success": False,
-                "error": f"Could not create target directory: {e}",
+                "error": "Could not create target directory",
             }
 
     filename = new_filename or os.path.basename(source_path)
     dest_path = os.path.join(destination_dir, filename)
 
+    if os.path.islink(dest_path):
+        return {"success": False, "error": "Symbolic link targets are not supported"}
     if os.path.exists(dest_path) and os.path.samefile(source_path, dest_path):
         return {
             "success": True,
@@ -63,12 +68,12 @@ def move_software(
             return {
                 "success": False,
                 "code": "target_exists",
-                "error": f"Target file already exists: {dest_path}",
+                "error": "Target file already exists",
             }
         if not os.path.isfile(dest_path):
             return {
                 "success": False,
-                "error": f"Target path is not a file: {dest_path}",
+                "error": "Target path is not a file",
             }
 
     temp_path = None
@@ -89,8 +94,10 @@ def move_software(
         )
 
         return {"success": True, "source": source_path, "destination": dest_path}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except PermissionError:
+        return {"success": False, "error": "Permission denied"}
+    except Exception:
+        return {"success": False, "error": "File operation failed"}
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
@@ -109,8 +116,8 @@ def delete_software(file_path: str) -> Dict[str, Any]:
     Returns:
         Operation results dictionary.
     """
-    if not os.path.exists(file_path):
-        return {"success": False, "error": f"File does not exist: {file_path}"}
+    if os.path.islink(file_path) or not os.path.isfile(file_path):
+        return {"success": False, "error": "File does not exist"}
 
     try:
         filename = os.path.basename(file_path)
@@ -120,8 +127,10 @@ def delete_software(file_path: str) -> Dict[str, Any]:
         save_history_item(filename, "deleted", {"path": file_path})
 
         return {"success": True, "deleted": file_path}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
+    except PermissionError:
+        return {"success": False, "error": "Permission denied"}
+    except Exception:
+        return {"success": False, "error": "File operation failed"}
 
 
 def batch_move(

@@ -34,9 +34,9 @@ SoftwareOrganizer-Skill/
 
 无需额外安装，只需确保：
 
- 1. File Organizer 应用源码位于该 skill 目录外两层（即默认克隆结构）。如果单独下载了该 skill，请设置兼容环境变量 `SOFTWARE_ORGANIZER_APP_DIR` 指向应用根目录。
+ 1. File Organizer 应用源码位于该 skill 目录外两层（即默认克隆结构）。如果独立安装，请先在个人目录的 `~/.software_organizer-skill/trusted-paths.json` 中用 `app_root` 指定可信源码根目录的绝对路径，再将 `SOFTWARE_ORGANIZER_APP_DIR` 设为同一路径。默认仓库布局不需要配置。
  2. 配置文件位于 `~/.software_organizer/software_organizer_config.json`（app 自动生成，或首次手动配置）。
- 3. 如有需要也可以通过配置环境变量 `SOFTWARE_ORGANIZER_CONFIG` 来指定配置文件路径。
+ 3. 如有需要也可以通过配置环境变量 `SOFTWARE_ORGANIZER_CONFIG` 来指定主目录下的 JSON 配置。其他路径须与上述本机信任文件中的 `config` 绝对路径一致。信任文件及其目录不能为符号链接，POSIX 下须归当前用户所有且不可由组或其他用户写入。不要提交本机信任文件。
 
 ## 使用方法
 

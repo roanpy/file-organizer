@@ -662,26 +662,67 @@ async def restore_category_endpoint(cat_id: str):
 # ==============================================================================
 
 
+def _managed_path(raw: str, roots: List[str], *, directory=False) -> str:
+    """Keep the configured spelling for lock keys, but reject aliases below the root."""
+    if not raw or not os.path.isabs(raw) or "\x00" in raw or ".." in raw.replace("\\", "/").split("/"):
+        raise HTTPException(400, "无效路径")
+    path = os.path.normpath(raw)
+    for root in sorted(roots, key=len, reverse=True):
+        if not root or not os.path.isabs(root):
+            continue
+        base = os.path.normpath(root)
+        if directory and path == base:
+            return base
+        prefix = os.path.join(base, "")
+        if path == base or not path.startswith(prefix):
+            continue
+        # A configured root itself can be a symlink (e.g. a synced library).
+        expected = os.path.join(os.path.realpath(base), path[len(prefix):])
+        if os.path.realpath(path) != expected or os.path.islink(path):
+            raise HTTPException(400, "不支持链接路径")
+        return path
+    raise HTTPException(400, "路径不在已配置目录中")
+
+
+def _browse_roots():
+    config = load_config()
+    roots = [os.path.expanduser("~"), config.get("source_dir"), *_target_roots(config)]
+    if os.name == "nt":
+        roots.extend(f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.isdir(f"{letter}:\\"))
+    else:
+        roots.extend(["/Volumes", "/mnt", "/media"])
+    return [os.path.normpath(root) for root in roots if root and os.path.isabs(root)]
+
+
 @app.post("/api/browse")
 def browse_directory(request: BrowseRequest):
     """Browse a directory."""
-    path = request.path or os.path.expanduser("~")
-
-    if not os.path.isdir(path):
-        raise HTTPException(
-            status_code=400, detail="Path does not exist or is not a directory"
-        )
-
-    items = []
+    raw = request.path or os.path.expanduser("~")
+    roots = _browse_roots()
+    ancestors = set()
+    for root in roots:
+        parent = os.path.dirname(root)
+        while parent not in ancestors:
+            ancestors.add(parent)
+            parent = os.path.dirname(parent)
+    # Allow navigation to a managed root without listing unrelated siblings.
+    if raw in ancestors and raw not in roots and not any(_is_path_within(raw, r) for r in roots):
+        children = sorted(p for p in ancestors.union(roots) if p != raw and os.path.dirname(p) == raw)
+        return {"current": raw, "parent": os.path.dirname(raw), "items": [
+            {"name": os.path.basename(p) or p, "path": p, "is_dir": True}
+            for p in children if os.path.isdir(p)
+        ]}
+    path = _managed_path(raw, roots, directory=True)
     try:
-        for name in sorted(os.listdir(path)):
-            full_path = os.path.join(path, name)
-            if os.path.isdir(full_path) and not name.startswith("."):
-                items.append({"name": name, "path": full_path, "is_dir": True})
+        with os.scandir(path) as entries:
+            items = sorted((
+                {"name": entry.name, "path": entry.path, "is_dir": True}
+                for entry in entries if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+            ), key=lambda item: item["name"])
     except PermissionError:
-        raise HTTPException(
-            status_code=403, detail="Permission denied to access this directory"
-        )
+        raise HTTPException(403, "Permission denied to access this directory") from None
+    except OSError:
+        raise HTTPException(400, "Path does not exist or is not a directory") from None
 
     return {"current": path, "parent": os.path.dirname(path), "items": items}
 
@@ -1080,11 +1121,8 @@ def analyze_software(request: AnalyzeRequest):
                     s for s in needs_ai_sources if s["path"] not in matched_source_paths
                 ]
 
-            except Exception as e:
-                print(f"AI Analysis failed: {e}")
-                import traceback
-
-                traceback.print_exc()
+            except Exception:
+                print("AI analysis unavailable; using local rules")
                 ai_groups = []
                 remaining_unmatched = needs_ai_sources
 
@@ -1148,8 +1186,8 @@ def analyze_software(request: AnalyzeRequest):
                             source_path = sug.get("source_path")
                             if source_path:
                                 ai_suggestions[source_path] = sug
-                except Exception as e:
-                    print(f"AI Batch path suggestion failed: {e}")
+                except Exception:
+                    print("AI path suggestions unavailable")
 
             for s in remaining_unmatched:
                 software_name = s.get("name", s["filename"])
@@ -1304,8 +1342,8 @@ def analyze_software(request: AnalyzeRequest):
             "unconfigured_categories": _unconfigured,
         }
 
-    except Exception as e:
-        print(f"Critical Error in Analyze: {e}")
+    except Exception:
+        print("Analysis unavailable; using local grouping")
         # Final Fallback to pure name grouping
         groups = group_software_by_name(all_software)
         result_groups = []
@@ -1550,9 +1588,8 @@ def _protected_paths(paths, config):
 def preview_transfer(request: DeleteRequest):
     config = load_config()
     roots = _target_roots(config)
-    if any(not any(_is_path_within(path, root) for root in roots) for path in request.files):
-        raise HTTPException(400, "目标目录未配置")
-    existing = [path for path in request.files if os.path.isfile(path)]
+    files = [_managed_path(path, roots) for path in request.files]
+    existing = [path for path in files if os.path.isfile(path)]
     return {"existing": existing, "protected": _protected_paths(existing, config)}
 
 
@@ -1567,19 +1604,14 @@ def transfer_software(request: TransferRequest):
 
     config = load_config()
     source_root = config.get("source_dir", "")
-    if not source_root or any(
-        not _is_path_within(file_path, source_root) for file_path in request.files
-    ):
-        raise HTTPException(status_code=400, detail="只能转移已配置源目录中的文件")
-
-    if not any(_is_path_within(request.destination, root) for root in _target_roots(config)):
-        raise HTTPException(status_code=400, detail="目标目录不在已配置的分类目录中")
-
+    files = [_managed_path(path, [source_root]) for path in request.files]
+    roots = _target_roots(config)
+    destination = _managed_path(request.destination, roots, directory=True)
+    targets = [_managed_path(os.path.join(destination, os.path.basename(path)), roots) for path in files]
     if request.overwrite:
-        targets = [os.path.join(request.destination, os.path.basename(path)) for path in request.files]
         if _protected_paths(targets, config):
             raise HTTPException(409, "受保护文件不能覆盖")
-    result = batch_move(request.files, request.destination, request.overwrite)
+    result = batch_move(files, destination, request.overwrite)
 
     # 记录到数据库
     db = get_db()
@@ -1602,15 +1634,10 @@ def delete_software_files(request: DeleteRequest):
 
     config = load_config()
     roots = _target_roots(config)
-    if not roots or any(
-        not any(_is_path_within(file_path, root) for root in roots)
-        for file_path in request.files
-    ):
-        raise HTTPException(status_code=400, detail="只能清理已配置目标目录中的文件")
-
-    if _protected_paths(request.files, config):
+    files = [_managed_path(path, roots) for path in request.files]
+    if _protected_paths(files, config):
         raise HTTPException(409, "受保护文件不能删除")
-    result = batch_delete(request.files)
+    result = batch_delete(files)
 
     # 记录到数据库
     db = get_db()
@@ -1739,28 +1766,14 @@ async def test_connection(request: Dict[str, Any]):
         raise
     except Exception as e:
         error_msg = str(e)
-        # 清理错误消息，移除过长的技术细节
-        if (
-            "litellm" in error_msg.lower()
-            or "google" in error_msg.lower()
-            or "deepseek" in error_msg.lower()
-            or "http " in error_msg.lower()
+        for marker, message in (
+            ("401", "API Key 无效或已过期"), ("403", "API Key 权限不足"),
+            ("429", "请求频率过高，请稍后再试"), ("404", "模型不存在或 API 端点错误"),
+            ("INVALID_ARGUMENT", "API Key 格式无效"),
         ):
-            if "AuthenticationError" in error_msg or "401" in error_msg:
-                error_msg = "API Key 无效或已过期"
-            elif "PermissionDenied" in error_msg or "403" in error_msg:
-                error_msg = "API Key 权限不足"
-            elif "RateLimitError" in error_msg or "429" in error_msg:
-                error_msg = "请求频率过高，请稍后再试"
-            elif "NotFoundError" in error_msg or "404" in error_msg:
-                error_msg = "模型不存在或 API 端点错误"
-            elif "INVALID_ARGUMENT" in error_msg or "invalid" in error_msg.lower():
-                error_msg = "API Key 格式无效"
-            else:
-                # 提取核心错误信息
-                if ":" in error_msg:
-                    error_msg = error_msg.split(":")[-1].strip()[:100]
-        raise HTTPException(status_code=400, detail=error_msg)
+            if marker in error_msg:
+                raise HTTPException(400, message) from None
+        raise HTTPException(400, "模型连接失败，请检查配置") from None
 
 
 # Cache for AI status to prevent constant blocking calls
@@ -1830,8 +1843,8 @@ async def get_ai_status(verify: bool = False):
                 )
                 status["connected"] = True
                 status["models"] = available_models[:10]
-            except Exception as e:
-                status["error"] = str(e)[:100]
+            except Exception:
+                status["error"] = "模型连接失败，请检查配置"
         return status
 
     def check_deepseek(conf):
@@ -1850,8 +1863,8 @@ async def get_ai_status(verify: bool = False):
                 )
                 status["connected"] = True
                 status["models"] = models
-            except Exception as e:
-                status["error"] = str(e)[:100]
+            except Exception:
+                status["error"] = "模型连接失败，请检查配置"
         return status
 
     def check_ollama(conf):

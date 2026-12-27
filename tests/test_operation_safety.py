@@ -15,6 +15,81 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_transfer_preview_move_and_cleanup_with_linked_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = Path(tmp) / "in"
+            library = Path(tmp) / "library"
+            inbox.mkdir()
+            library.symlink_to(Path(tmp) / "sync", target_is_directory=True)
+            (Path(tmp) / "sync").mkdir()
+            source = inbox / "文件 1.txt"
+            source.write_text("new")
+            target = library / "nested" / source.name
+            cfg = {"source_dir": str(inbox), "categories": {"docs": {"target_dir": str(library)}}}
+            request = server.DeleteRequest(files=[str(target)])
+            move = server.TransferRequest(files=[str(source)], destination=str(target.parent))
+            with (
+                patch.object(server, "load_config", return_value=cfg),
+                patch.object(server, "get_db"),
+                patch("software_organizer.transfer.save_history_item"),
+                patch("software_organizer.persistence._keep_rules_cache", {}),
+                patch("software_organizer.persistence._retention_rules_cache", {}),
+            ):
+                self.assertEqual(server.preview_transfer(request)["existing"], [])
+                self.assertFalse(server.transfer_software(move)["failed"])
+                self.assertEqual(server.preview_transfer(request)["existing"], request.files)
+                source.write_text("replacement")
+                self.assertEqual(server.transfer_software(move)["failed"][0]["code"], "target_exists")
+                self.assertEqual(target.read_text(), "new")
+                move.overwrite = True
+                self.assertFalse(server.transfer_software(move)["failed"])
+                self.assertEqual(target.read_text(), "replacement")
+                self.assertFalse(server.delete_software_files(request)["failed"])
+                self.assertFalse(target.exists())
+
+    def test_managed_paths_reject_traversal_links_and_sibling_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "library"
+            root.mkdir()
+            outside = Path(tmp) / "library-old"
+            outside.mkdir()
+            private = outside / "item"
+            private.write_text("unchanged")
+            (root / "alias").symlink_to(outside, target_is_directory=True)
+            (root / "item").symlink_to(private)
+            cfg = {"source_dir": str(outside), "categories": {"docs": {"target_dir": str(root)}}}
+            with patch.object(server, "load_config", return_value=cfg):
+                for path in [private, root / "alias/item", root / "item", root / "../library/item", root]:
+                    for action in [server.delete_software_files, server.preview_transfer]:
+                        with self.assertRaises(HTTPException):
+                            action(server.DeleteRequest(files=[str(path)]))
+                with self.assertRaises(HTTPException):
+                    server.transfer_software(server.TransferRequest(
+                        files=[str(private)], destination=str(root), overwrite=True
+                    ))
+            self.assertEqual(private.read_text(), "unchanged")
+
+    def test_browser_limits_ancestor_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            allowed = base / "allowed"
+            (allowed / "nested").mkdir(parents=True)
+            (base / "other").mkdir()
+            with patch.object(server, "_browse_roots", return_value=[str(allowed)]):
+                def browse(path):
+                    return server.browse_directory(server.BrowseRequest(path=str(path)))["items"]
+                self.assertEqual([i["name"] for i in browse(base)], ["allowed"])
+                self.assertEqual([i["name"] for i in browse(allowed)], ["nested"])
+                with self.assertRaises(HTTPException):
+                    browse(base / "other")
+
+    def test_provider_exception_never_returned(self):
+        from software_organizer import ai_engines
+        with patch.object(ai_engines, "_call_ai_engine", side_effect=RuntimeError("private detail")):
+            result = ai_engines.suggest_destination("gemini", {}, "sample", "mac", [])
+        self.assertNotIn("private detail", str(result))
+        self.assertEqual(result["suggested_paths"], [])
+
     def test_locked_version_survives_overwrite_and_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox, library = Path(tmp) / "in", Path(tmp) / "out"

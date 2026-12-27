@@ -719,9 +719,9 @@ def analyze_software_relation(
         # _call_ai_engine returns a dict (since json_mode=True)
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
         return result
-    except Exception as e:
+    except Exception:
         return {
-            "error": str(e),
+            "error": "AI analysis unavailable",
             "groups": [],
             "unmatched": [s["filename"] for s in source_software],
         }
@@ -783,9 +783,9 @@ def suggest_destination(
         # _call_ai_engine returns a dict
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
         return result
-    except Exception as e:
+    except Exception:
         return {
-            "error": str(e),
+            "error": "AI analysis unavailable",
             "suggested_paths": [],
             "create_new": {"recommended": False},
         }
@@ -1409,6 +1409,5 @@ def batch_analyze_path_suggestions(
             valid_suggestions.append(suggestion)
         result["suggestions"] = valid_suggestions
         return result
-    except Exception as e:
-        print(f"Batch path suggestion failed: {e}")
-        return {"error": str(e), "suggestions": []}
+    except Exception:
+        return {"error": "AI suggestions unavailable", "suggestions": []}

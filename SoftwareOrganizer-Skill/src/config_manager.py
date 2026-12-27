@@ -37,10 +37,40 @@ def _write_private_json(path: Path, data: Dict[str, Any]) -> None:
             temp_path.unlink()
 
 
+def _trusted_paths():
+    """Extra paths must be approved independently of the launching environment."""
+    if os.name == "posix":
+        import pwd
+
+        # Do not let a launcher override both the requested path and its trust policy via HOME.
+        directory = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".software_organizer-skill"
+    else:
+        directory = SKILL_CONFIG_DIR
+    policy = directory / "trusted-paths.json"
+    if not policy.is_file():
+        return {}
+    info = policy.stat()
+    if directory.is_symlink() or policy.is_symlink() or (os.name == "posix" and any(
+        item.st_uid != os.getuid() or item.st_mode & 0o022 for item in (info, directory.stat())
+    )):
+        raise ValueError("Unsafe Skill path policy permissions")
+    with policy.open(encoding="utf-8") as stream:
+        return json.load(stream)
+
+
 def find_config_path() -> Optional[Path]:
     if env_path := os.environ.get(ENV_VAR):
-        p = Path(env_path)
-        if p.exists():
+        candidate = os.path.abspath(os.path.expanduser(env_path))
+        home = os.path.realpath(Path.home())
+        resolved = os.path.realpath(candidate)
+        if resolved.startswith(os.path.join(home, "")) and resolved.lower().endswith(".json"):
+            p = Path(resolved)
+        else:
+            approved = _trusted_paths().get("config")
+            if not approved or candidate != approved or not os.path.isabs(approved):
+                raise ValueError("Config outside home requires a trusted config path")
+            p = Path(approved)
+        if p.is_file():
             return p
 
     paths = [
@@ -141,17 +171,15 @@ def get_current_engine(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def get_software_organizer_root() -> Optional[Path]:
-    if env_dir := os.environ.get("SOFTWARE_ORGANIZER_APP_DIR"):
-        p = Path(env_dir)
-        if (p / "src" / "main.py").exists() or (p / "src" / "server.py").exists():
-            return p
-
-    root = Path.cwd()
-    if (root / "src" / "main.py").exists() or (root / "src" / "server.py").exists():
+    bundled = Path(__file__).resolve().parents[2]
+    requested = os.environ.get("SOFTWARE_ORGANIZER_APP_DIR")
+    if requested and os.path.abspath(os.path.expanduser(requested)) != str(bundled):
+        approved = _trusted_paths().get("app_root")
+        if not approved or not os.path.isabs(approved) or os.path.abspath(os.path.expanduser(requested)) != approved:
+            raise ValueError("External app requires a trusted app_root")
+        root = Path(approved)
+    else:
+        root = bundled
+    if (root / "src/server.py").is_file() and (root / "src/software_organizer").is_dir():
         return root
-    skill_root = root
-    for _ in range(3):
-        skill_root = skill_root.parent
-        if (skill_root / "src" / "main.py").exists() or (skill_root / "src" / "server.py").exists():
-            return skill_root
     return None
