@@ -9,69 +9,31 @@
     <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css">
     <link rel="stylesheet" href="/static/style.css?v=18">
     <link rel="stylesheet" href="/static/ai_styles.css">
+    <link rel="stylesheet" href="/static/workspace.css?v=1">
     <link rel="icon" type="image/png" href="/static/favicon.png">
 </head>
 
 <body>
-    <div id="app">
+    <div id="app" inert>
         <header class="glass-header">
             <div class="logo">
-                <i class="fa-solid fa-hard-drive"></i>
-                <span>File Organizer <span class="highlight">Pro</span></span>
+                <i class="fa-solid fa-folder-open"></i>
+                <span>File Organizer</span>
             </div>
             <div class="actions">
 
-                <!-- AI Toggle Button (Pill Style) -->
-                <div id="ai-toggle-btn" class="ai-toggle-btn" title="开启/关闭 AI 智能分析">
-                    <div class="toggle-track">
-                        <span class="toggle-label">AI</span>
-                        <div class="toggle-handle"></div>
-                    </div>
-                </div>
-
-                <button id="analyze-btn" class="btn-primary-style has-tooltip" onclick="inputManagement()"
-                    data-tooltip="文件入库扫描" aria-label="文件入库扫描">
-                    <i class="fa-solid fa-inbox"></i> <span>文件入库扫描</span>
+                <button id="analyze-btn" disabled class="btn-primary-style has-tooltip" onclick="inputManagement()"
+                    data-tooltip="扫描入库" aria-label="扫描入库">
+                    <i class="fa-solid fa-inbox"></i> <span>扫描入库</span>
                 </button>
-                <button id="dedupe-btn" class="btn-warning-style has-tooltip" onclick="deduplicateFiles()"
-                    data-tooltip="生成清理计划" aria-label="生成清理计划">
-                    <i class="fa-solid fa-broom"></i> <span>生成清理计划</span>
+                <button id="dedupe-btn" disabled class="btn-warning-style has-tooltip" onclick="deduplicateFiles()"
+                    data-tooltip="扫描旧版" aria-label="扫描旧版">
+                    <i class="fa-solid fa-broom"></i> <span>扫描旧版</span>
                 </button>
-                <button id="process-btn" class="btn-success-style has-tooltip" onclick="batchProcess()"
-                    data-tooltip="批量入库整理" aria-label="批量入库整理">
-                    <i class="fa-solid fa-play"></i> <span>批量入库整理</span>
+                <button id="process-btn" disabled class="btn-success-style has-tooltip" onclick="batchProcess()"
+                    data-tooltip="核对并处理" aria-label="核对并处理">
+                    <i class="fa-solid fa-list-check"></i> <span>核对并处理</span>
                 </button>
-
-                <span class="header-divider"></span>
-
-                <!-- AI 模型选择 -->
-                <div class="dropdown" id="engine-dropdown-container">
-                    <button class="btn-icon btn-labeled dropdown-toggle" id="engine-dropdown-btn" title="选择 AI 模型">
-                        <span id="current-engine-label"
-                            style="display: inline; visibility: visible; color: inherit;">Gemini</span>
-                        <span id="current-engine-status" class="status-dot" title="未检查"></span>
-                        <i class="fa-solid fa-caret-down dropdown-caret"></i>
-                    </button>
-                    <input type="hidden" id="engine-select" value="gemini">
-                    <div class="dropdown-menu" id="engine-dropdown-menu">
-                        <div class="dropdown-item" data-value="gemini">
-                            <i class="fa-brands fa-google"></i> Gemini
-                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-gemini"></span>
-                        </div>
-                        <div class="dropdown-item" data-value="deepseek">
-                            <i class="fa-solid fa-brain"></i> DeepSeek
-                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-deepseek"></span>
-                        </div>
-                        <div class="dropdown-item" data-value="omlx">
-                            <i class="fa-solid fa-laptop-code"></i> oMLX
-                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-omlx"></span>
-                        </div>
-                        <div class="dropdown-item" data-value="ollama">
-                            <i class="fa-solid fa-laptop-code"></i> Ollama
-                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-ollama"></span>
-                        </div>
-                    </div>
-                </div>
 
                 <span class="header-divider"></span>
 
@@ -121,9 +83,15 @@
                         <span id="mode-label">整理模式</span>
                     </span>
                 </div>
-                <div class="analyze-hint" id="analyze-hint">
-                    <i class="fa-solid fa-lightbulb"></i>
-                    点击 "文件入库扫描" 开始智能分组
+                <div class="review-tools">
+                    <button id="restore-groups" hidden title="恢复排除的分组" aria-label="恢复排除的分组"><i class="fa-solid fa-rotate-left"></i></button>
+                    <select id="review-filter" aria-label="筛选分组">
+                        <option value="all">全部分组</option>
+                        <option value="review">需要核对</option>
+                        <option value="delete">待清理</option>
+                        <option value="protected">已保护</option>
+                    </select>
+                    <label><i class="fa-solid fa-magnifying-glass"></i><input type="search" id="review-query" placeholder="搜索文件或目录" aria-label="搜索文件或目录"></label>
                 </div>
             </div>
 
@@ -131,13 +99,14 @@
             <div id="groups-container" class="groups-container">
                 <div id="loading-state" class="loading-state hidden">
                     <div class="spinner"></div>
-                    <p>正在扫描重复文件...</p>
+                    <p>正在扫描文件…</p>
                 </div>
                 <div id="empty-state" class="empty-state">
                     <i class="fa-solid fa-inbox"></i>
-                    <p>等待入库分析</p>
-                    <p class="hint">点击顶部 "文件入库扫描" 按钮，将源目录文件与目标目录智能匹配分组</p>
+                    <p>暂无待处理文件</p>
+
                 </div>
+                <div id="no-results" hidden>没有符合条件的分组</div>
                 <div id="groups-list" class="groups-list hidden">
                     <!-- 分组将在这里渲染 -->
                 </div>
@@ -213,6 +182,40 @@
 
                     <div id="tab-models" class="tab-content hidden">
                         <div class="model-list">
+                            <div class="engine-settings">
+                                <button type="button" id="ai-toggle-btn" role="switch" aria-checked="false">
+                                    <i class="fa-solid fa-toggle-off"></i> <span>AI 辅助</span>
+                                </button>
+                <!-- AI 模型选择 -->
+                <div class="dropdown" id="engine-dropdown-container">
+                    <button class="btn-icon btn-labeled dropdown-toggle" id="engine-dropdown-btn" title="选择 AI 模型">
+                        <span id="current-engine-label"
+                            style="display: inline; visibility: visible; color: inherit;">Gemini</span>
+                        <span id="current-engine-status" class="status-dot" title="未检查"></span>
+                        <i class="fa-solid fa-caret-down dropdown-caret"></i>
+                    </button>
+                    <input type="hidden" id="engine-select" value="gemini">
+                    <div class="dropdown-menu" id="engine-dropdown-menu">
+                        <div class="dropdown-item" data-value="gemini">
+                            <i class="fa-brands fa-google"></i> Gemini
+                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-gemini"></span>
+                        </div>
+                        <div class="dropdown-item" data-value="deepseek">
+                            <i class="fa-solid fa-brain"></i> DeepSeek
+                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-deepseek"></span>
+                        </div>
+                        <div class="dropdown-item" data-value="omlx">
+                            <i class="fa-solid fa-laptop-code"></i> oMLX
+                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-omlx"></span>
+                        </div>
+                        <div class="dropdown-item" data-value="ollama">
+                            <i class="fa-solid fa-laptop-code"></i> Ollama
+                            <span class="dropdown-status-dot status-dot" id="dropdown-dot-ollama"></span>
+                        </div>
+                    </div>
+                </div>
+
+                            </div>
                             <!-- Gemini -->
                             <div class="model-card" id="card-gemini">
                                 <div class="card-header">
@@ -438,18 +441,18 @@
                         <h4>📚 快速上手流程</h4>
                         <ol>
                             <li><strong>配置目录</strong>：点击右上角"设置"按钮，在"通用设置"中配置源目录（下载目录）和各分类的目标目录</li>
-                            <li><strong>配置 AI 模型</strong>：AI 是可选增强；不开启也能完成扫描、匹配、清理和转移</li>
-                            <li><strong>文件入库扫描</strong>：点击顶部"文件入库扫描"按钮，系统会按文件名、版本和分类进行智能分组</li>
+                            <li><strong>设置 → AI 模型</strong>：AI 是可选增强；不开启也能完成扫描、匹配、清理和转移</li>
+                            <li><strong>扫描入库</strong>：按文件名、版本和分类分组。</li>
                             <li><strong>审核分组</strong>：在分组列表中查看每个文件/文档/软件包的不同版本，确认需要入库或保留的版本</li>
-                            <li><strong>执行处理</strong>：入库扫描时点击"批量入库整理"；清理计划中点击"执行清理计划"，执行前会再次确认</li>
+                            <li><strong>执行处理</strong>：点击“核对并处理”，仅处理当前显示的分组。排除分组不会删除文件。</li>
                         </ol>
                     </div>
 
                     <div class="help-section">
                         <h4>🎯 核心功能说明</h4>
                         <ul>
-                            <li><strong>文件入库扫描</strong>：智能识别同名文件、文档或软件包的不同版本，自动分组。支持识别版本号、平台信息等</li>
-                            <li><strong>生成清理计划</strong>：扫描目标目录中已有的历史版本，结合版本号、保留策略和 AI 建议生成可确认的清理方案</li>
+                            <li><strong>扫描入库</strong>：智能识别同名文件、文档或软件包的不同版本，自动分组。支持识别版本号、平台信息等</li>
+                            <li><strong>扫描旧版</strong>：扫描目标目录中已有的历史版本，结合版本号、保留策略和 AI 建议生成可确认的清理方案</li>
                             <li><strong>跨格式查重</strong>：支持忽略扩展名差异的去重（如将 .dmg 与 .pkg 视为同一组文件），可在设置中开启</li>
                             <li><strong>保留策略</strong>：默认保留最新版本，也可以按分组设置"保留2版"或"永不清理"</li>
                             <li><strong>手动保留规则</strong>：点击锁图标可标记特定版本"始终保留"，下次分析时自动应用</li>
@@ -500,7 +503,7 @@
                     </div>
 
                     <div class="help-section">
-                        <h4>⚡ 批量入库整理说明</h4>
+                        <h4>⚡ 核对并处理说明</h4>
                         <ul>
                             <li><strong>转移操作</strong>：将源目录中勾选的文件移动到对应分类的目标目录 (支持覆盖旧版本)</li>
                             <li><strong>清理操作</strong>：在清理计划中删除未受保护、未被勾选保留的旧版本；受保护版本不会进入删除队列</li>
@@ -547,8 +550,8 @@
         <div id="notification-container"></div>
     </div>
 
-    <script src="/static/i18n.js?v=7"></script>
-    <script src="/static/app.js?v=22" type="module"></script>
+    <script src="/static/i18n.js?v=9"></script>
+    <script src="/static/app.js?v=24" type="module"></script>
 </body>
 
 </html>

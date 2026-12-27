@@ -1,6 +1,22 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '暂无待处理文件': 'No files to process', '根目录 (匹配)': 'Root (matched)',
+        '组疑似重复': 'possible duplicate groups', '处理完成！转移': 'Processing complete. Moved',
+        '扫描入库': 'Scan Inbox', '扫描旧版': 'Find Older Versions', '核对并处理': 'Review & Run',
+        '恢复排除的分组': 'Restore excluded groups', '本次排除该组': 'Exclude this group',
+        '筛选分组': 'Filter groups', '全部分组': 'All groups', '需要核对': 'Needs review',
+        '搜索文件或目录': 'Search files or folders', '没有符合条件的分组': 'No matching groups',
+        '仅处理当前显示的分组。': 'Only visible groups will be processed.',
+        '移到废纸篓': 'Move to Trash', '永久删除': 'Delete permanently', '入库位置': 'Destinations',
+        '文件已变化，请重新扫描': 'Files changed. Scan again.',
+        '文件类型已变化，请重新扫描': 'File type changed. Scan again.',
+        '无法读取文件，请重新扫描': 'Cannot read file. Scan again.',
+        '保存 AI 开关状态失败': 'Could not save AI preference',
+        '设置 → AI 模型': 'Settings → AI Models',
+        '：按文件名、版本和分类分组。': ': Group by name, version and category.',
+        '：点击“核对并处理”，仅处理当前显示的分组。排除分组不会删除文件。': ': Review & Run applies to visible groups only. Excluding a group never deletes files.',
+        '核对并处理说明': 'Review & Run',
         '本地模型不可用，已使用本地规则': 'Local model unavailable. Using local rules.',
         '本地模型服务不可用': 'Local model service unavailable',
         'oMLX 模型验证失败': 'oMLX model verification failed',
@@ -236,12 +252,13 @@
         const textNodes = [];
         while (walker.nextNode()) textNodes.push(walker.currentNode);
         textNodes.forEach(node => {
-            if (!node.parentElement || ['SCRIPT', 'STYLE'].includes(node.parentElement.tagName)) return;
+            if (!node.parentElement || node.parentElement.closest('script, style, [translate="no"]')) return;
             const translated = translate(node.nodeValue);
             if (translated !== node.nodeValue) node.nodeValue = translated;
         });
 
         root.querySelectorAll?.('[title], [aria-label], [placeholder], [data-tooltip]').forEach(element => {
+            if (element.closest('[translate="no"]')) return;
             ['title', 'aria-label', 'placeholder', 'data-tooltip'].forEach(attribute => {
                 if (element.hasAttribute(attribute)) {
                     const current = element.getAttribute(attribute);
@@ -261,9 +278,12 @@
                 if (mutation.type === 'characterData') translateRoot(mutation.target.parentElement || document.body);
                 if (mutation.type === 'childList') mutation.addedNodes.forEach(node => {
                     if (node.nodeType === Node.ELEMENT_NODE) translateRoot(node);
-                    if (node.nodeType === Node.TEXT_NODE) node.nodeValue = translate(node.nodeValue);
+                    if (node.nodeType === Node.TEXT_NODE && !node.parentElement?.closest('[translate="no"]')) {
+                        const translated = translate(node.nodeValue);
+                        if (translated !== node.nodeValue) node.nodeValue = translated;
+                    }
                 });
-                if (mutation.type === 'attributes') {
+                if (mutation.type === 'attributes' && !mutation.target.closest('[translate="no"]')) {
                     const current = mutation.target.getAttribute(mutation.attributeName);
                     const translated = translate(current);
                     if (translated !== current) mutation.target.setAttribute(mutation.attributeName, translated);

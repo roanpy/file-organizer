@@ -1,0 +1,158 @@
+/* Desktop workspace: reserve color for actions and exceptions. */
+:root {
+    --bg-color: #1c1d20;
+    --glass-bg: #25262a;
+    --glass-border: #393b40;
+    --text-main: #f2f2f3;
+    --text-muted: #b1b4bc;
+    --text-secondary: #d2d4da;
+    --primary-color: #599bff;
+    --primary-rgb: 89, 155, 255;
+    --accent-color: #b1b4bc;
+    color-scheme: dark;
+}
+body { background: var(--bg-color); }
+[hidden] { display: none !important; }
+.glass-header, .glass-panel { backdrop-filter: none; -webkit-backdrop-filter: none; }
+#app .glass-header {
+    flex: none;
+    height: 58px;
+    padding: 0 18px;
+    border: 0;
+    border-bottom: 1px solid var(--glass-border);
+}
+.glass-header .logo { font-size: 17px; gap: 9px; }
+.glass-header .actions { gap: 7px; }
+#app .glass-header .actions button {
+    background: transparent !important;
+    color: var(--text-secondary) !important;
+    border: 1px solid transparent !important;
+    box-shadow: none;
+    height: 34px;
+    font-size: 13px;
+    border-radius: 6px;
+    transform: none;
+}
+#app .glass-header .actions button:hover { background: #383a40 !important; }
+#app .glass-header .actions #process-btn {
+    background: #2669cd !important;
+    color: white !important;
+}
+#app .glass-header .actions #process-btn:hover { background: #3176db !important; }
+#app .glass-header .actions #process-btn:disabled { opacity: .5; cursor: default; }
+#app .main-content {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg-color);
+}
+#app .stats-header {
+    padding: 9px 20px;
+    flex-wrap: wrap;
+    gap: 8px;
+    background: #222327;
+}
+.stats-header .stats-info { gap: 16px; }
+.stats-header .stat-item { gap: 5px; font-size: 13px; }
+.stats-header .stats-info .stat-item:is(:first-child, :nth-child(4)),
+.stats-header .stat-item i, .group-title > i, .group-title .match-badge { display: none; }
+.review-tools, .review-tools label, .engine-settings {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.review-tools :is(select, label, button), #ai-toggle-btn {
+    border: 1px solid #41434b;
+    border-radius: 6px;
+    background: #191a1d;
+    color: var(--text-secondary);
+    margin: 0;
+    padding: 0 10px;
+    width: auto;
+    height: 32px;
+    font: inherit;
+    font-size: 13px;
+}
+#review-query {
+    width: 180px;
+    background: transparent;
+    color: inherit;
+    border: none;
+    padding: 0;
+    font: inherit;
+    box-shadow: none;
+    outline: none;
+}
+.review-tools label:focus-within, :is(button, select):focus-visible {
+    outline: 2px solid var(--primary-color);
+    outline-offset: 1px;
+}
+#app #mode-indicator { background: transparent; border: none; padding: 0; }
+#app #mode-label { color: var(--text-muted); font-size: 13px; }
+#no-results { text-align: center; padding: 4rem 1rem; color: var(--text-muted); }
+#app .groups-container, #groups-list .group-files { padding: 0; }
+#groups-list { gap: 0; }
+#groups-list .group-card {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    flex-shrink: 0;
+}
+#groups-list .group-header {
+    background: #2a2b30;
+    min-height: 38px;
+    padding: 4px 20px;
+}
+#groups-list .group-actions .btn-icon-only { height: 28px; width: 28px; color: var(--text-muted); }
+#groups-list .group-name { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+#groups-list .group-count { background: none; color: var(--text-muted); font-size: 12px; }
+#groups-list .file-row {
+    padding: 9px 20px;
+    border-radius: 0;
+    background: transparent;
+    border-bottom: 1px solid #323338;
+    box-shadow: none;
+}
+#groups-list .file-row:hover { background: #27292d; }
+#groups-list .file-row:is(.delete-candidate, .skipped-source) { background: #151619; }
+#groups-list .file-row:is(.delete-candidate, .skipped-source) .filename {
+    text-decoration: none;
+    color: #999ca5;
+}
+#groups-list .file-row .filename { font-size: 14px; font-weight: 500; }
+#groups-list .file-row :is(.location-tag, .category-tag, .version-tag, .modified-date-tag, .version-state, .file-decision-hint) {
+    color: var(--text-muted);
+    background: transparent;
+    padding: 0;
+    font-size: 12px;
+}
+#groups-list .file-row .version-tag { color: var(--text-secondary); font-size: 13px; }
+#groups-list .file-row .version-state.newest, #groups-list .retention-protected .file-decision-hint { color: #91bfff; }
+#groups-list .delete-candidate .file-decision-hint { color: #ffb390; }
+#groups-list .file-badges { gap: 10px; }
+#groups-list .file-col-name > i { color: #9497a1; font-size: 13px; }
+#groups-list .file-col-target select { background: #26272b; border-radius: 5px; }
+.engine-settings { margin-bottom: 16px; gap: 16px; }
+#ai-toggle-btn i { font-size: 17px; vertical-align: middle; }
+#ai-toggle-btn[aria-checked=true] i { color: var(--primary-color); }
+#engine-dropdown-menu { background: #303136; left: 0; right: auto; }
+.modal .modal-content, .modal .modal-footer { background: var(--glass-bg); }
+#batch-review-summary .batch-review-list { max-height: none; overflow: visible; }
+#batch-review-summary .batch-review-item span {
+    overflow-wrap: anywhere;
+    white-space: normal;
+    min-width: 0;
+}
+#batch-review-summary .batch-review-item em { white-space: nowrap; }
+@media (max-width: 1050px) {
+    #app .glass-header .actions button span { display: inline; }
+    #app .glass-header .actions button { padding: 0 8px; }
+    .glass-header .logo span { display: none; }
+    #review-query { width: 145px; }
+}
+@media (max-width: 750px) {
+    #app .glass-header .actions button:not(#process-btn) span, .glass-header .logo { display: none; }
+    #app .glass-header .actions { gap: 2px; }
+    .review-tools { flex-wrap: wrap; }
+}

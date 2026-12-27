@@ -493,12 +493,18 @@ class TransferRequest(BaseModel):
     files: List[str]
     destination: str
     overwrite: bool = False
+    expected: Optional[Dict[str, str]] = None
 
 
 class DeleteRequest(BaseModel):
     """Deletion request."""
 
     files: List[str]
+    expected: Optional[Dict[str, str]] = None
+
+
+class PreviewRequest(DeleteRequest):
+    sources: Optional[List[str]] = None
 
 
 class BrowseRequest(BaseModel):
@@ -1546,14 +1552,38 @@ def _protected_paths(paths, config):
     return [path for path in paths if os.path.realpath(path) in protected_keys]
 
 
+def _file_stamp(path):
+    try:
+        stat = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        raise HTTPException(409, "无法读取文件，请重新扫描") from None
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise HTTPException(409, "文件类型已变化，请重新扫描")
+    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def _verify_review(paths, expected):
+    if expected is not None and any(expected.get(p) != _file_stamp(p) for p in paths):
+        raise HTTPException(409, "文件已变化，请重新扫描")
+
+
 @app.post("/api/transfer/preview")
-def preview_transfer(request: DeleteRequest):
+def preview_transfer(request: PreviewRequest):
     config = load_config()
     roots = _target_roots(config)
     if any(not any(_is_path_within(path, root) for root in roots) for path in request.files):
         raise HTTPException(400, "目标目录未配置")
-    existing = [path for path in request.files if os.path.isfile(path)]
-    return {"existing": existing, "protected": _protected_paths(existing, config)}
+    sources = getattr(request, "sources", None) or []
+    if any(not _is_path_within(p, config.get("source_dir", "")) for p in sources):
+        raise HTTPException(400, "源目录未配置")
+    stamps = {p: _file_stamp(p) for p in request.files + sources}
+    if any(stamps[p] == "missing" for p in sources):
+        raise HTTPException(409, "文件已变化，请重新扫描")
+    existing = [p for p in request.files if stamps[p] != "missing"]
+    return {"existing": existing, "protected": _protected_paths(existing, config),
+            "stamps": stamps, "trash": sys.platform == "darwin"}
 
 
 @app.post("/api/transfer")
@@ -1575,8 +1605,9 @@ def transfer_software(request: TransferRequest):
     if not any(_is_path_within(request.destination, root) for root in _target_roots(config)):
         raise HTTPException(status_code=400, detail="目标目录不在已配置的分类目录中")
 
+    targets = [os.path.join(request.destination, os.path.basename(path)) for path in request.files]
+    _verify_review(request.files + targets, request.expected)
     if request.overwrite:
-        targets = [os.path.join(request.destination, os.path.basename(path)) for path in request.files]
         if _protected_paths(targets, config):
             raise HTTPException(409, "受保护文件不能覆盖")
     result = batch_move(request.files, request.destination, request.overwrite)
@@ -1608,6 +1639,7 @@ def delete_software_files(request: DeleteRequest):
     ):
         raise HTTPException(status_code=400, detail="只能清理已配置目标目录中的文件")
 
+    _verify_review(request.files, request.expected)
     if _protected_paths(request.files, config):
         raise HTTPException(409, "受保护文件不能删除")
     result = batch_delete(request.files)

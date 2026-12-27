@@ -35,24 +35,31 @@ const state = {
 // ==============================================================================
 
 document.addEventListener('DOMContentLoaded', async () => {
-    await loadConfig();
-    await loadDirectories();
-    await loadRetentionRules();
-    await loadAIRecommendationsCache(); // 加载持久化的 AI 建议
+    const app = document.getElementById('app');
+    try {
+        await loadConfig();
+        await loadDirectories();
+        await loadRetentionRules();
+        await loadAIRecommendationsCache(); // 加载持久化的 AI 建议
 
-    // 初始化 toggle 状态
-    const toggleBtn = document.getElementById('ai-toggle-btn');
-    if (toggleBtn) {
-        // 绑定点击事件
-        toggleBtn.addEventListener('click', toggleAIMode);
-        updateToggleState(); // 根据配置决定是否可用
-    }
+        // 初始化 toggle 状态
+        const toggleBtn = document.getElementById('ai-toggle-btn');
+        if (toggleBtn) {
+            // 绑定点击事件
+            toggleBtn.addEventListener('click', toggleAIMode);
+            updateToggleState(); // 根据配置决定是否可用
+        }
 
-    bindEvents();
+        bindEvents();
 
-    // 自动加载源目录软件列表
-    if (state.config.source_dir) {
-        await loadSourceSoftware();
+        // 自动加载源目录软件列表
+        if (state.config.source_dir) {
+            await loadSourceSoftware();
+        }
+    } finally {
+        app.inert = false;
+        document.getElementById('analyze-btn').disabled = false;
+        document.getElementById('dedupe-btn').disabled = false;
     }
 });
 
@@ -232,8 +239,6 @@ async function loadConfig() {
             state.useAI = state.config.use_ai;
         }
 
-        // 检查 AI 状态 (仅更新状态灯，不再自动禁用开关)
-        await checkAIStatus();
         updateToggleState();
     } catch (error) {
         showNotification('加载配置失败: ' + error.message, 'error');
@@ -287,6 +292,7 @@ async function toggleAIMode() {
     if (!btn) return;
 
     // 切换状态
+    btn.disabled = true;
     state.useAI = !state.useAI;
 
     // 更新 UI
@@ -297,7 +303,13 @@ async function toggleAIMode() {
     try {
         await apiCall('/config', 'POST', { use_ai: state.useAI });
     } catch (e) {
-        console.error('保存 AI 开关状态失败', e);
+        state.useAI = !state.useAI;
+        updateToggleState();
+        updateModeIndicator();
+        if (state.mode === 'deduplicate') renderGroups();
+        showNotification('保存 AI 开关状态失败', 'error');
+    } finally {
+        btn.disabled = false;
     }
 }
 
@@ -305,7 +317,8 @@ function updateToggleState() {
     const btn = document.getElementById('ai-toggle-btn');
     if (!btn) return;
 
-    // 仅根据 state.useAI 更新 UI，不再强制禁用
+    btn.setAttribute('aria-checked', String(state.useAI));
+    btn.querySelector('i').className = state.useAI ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off';
     if (state.useAI) {
         btn.classList.add('active');
         btn.title = "已开启 AI 智能辅助";
@@ -314,7 +327,7 @@ function updateToggleState() {
         btn.title = "已关闭 AI (如需 AI 智能辅助请开启)";
     }
 
-    // 同时也移除 disabled 类，确保始终可用
+    // 配置缺失时由扫描流程降级到本地规则
     btn.classList.remove('disabled');
 }
 
@@ -606,49 +619,6 @@ async function checkAIStatus() {
     }
 }
 
-// 状态轮询定时器（仅轮询当前选中的引擎）
-let statusPollingInterval = null;
-
-function startStatusPolling() {
-    if (statusPollingInterval) clearInterval(statusPollingInterval);
-
-    // 每30秒只检查当前选中的引擎状态
-    statusPollingInterval = setInterval(() => {
-        // 如果页面不可见，跳过检查
-        if (document.hidden) return;
-        checkSelectedEngineStatus();
-    }, 30000);
-}
-
-// 只检查当前选中引擎的状态
-async function checkSelectedEngineStatus() {
-    if (!state.currentEngine) return;
-
-    try {
-        const status = await apiCall('/ai-status');
-        const providerStatus = status[state.currentEngine];
-        if (!providerStatus) return;
-
-        // 更新当前选中引擎的状态指示点
-        const currentStatusDot = document.getElementById('current-engine-status');
-        if (currentStatusDot) {
-            const dotClass = providerStatus.connected ? 'success' :
-                (providerStatus.configured ? 'error' : '');
-            const dotTitle = providerStatus.connected
-                ? (providerStatus.verified === false ? '已配置，未实时验证' : '连接正常')
-                : (providerStatus.error || (providerStatus.configured ? '连接失败' : '未配置'));
-            currentStatusDot.className = `status-dot ${dotClass}`;
-            currentStatusDot.title = dotTitle;
-        }
-    } catch (error) {
-        console.error('检查选中引擎状态失败:', error);
-    }
-}
-
-// ==============================================================================
-// 目录加载
-// ==============================================================================
-
 async function loadDirectories() {
     try {
         // 加载所有分类的目录
@@ -911,10 +881,11 @@ async function restoreCategoryDefaults(catId) {
 // ==============================================================================
 
 async function loadSourceSoftware() {
+    if (state.loadingSource) return;
+    state.loadingSource = true;
     const loadingEl = document.getElementById('loading-state');
     const emptyEl = document.getElementById('empty-state');
     const listEl = document.getElementById('groups-list');
-    const hintEl = document.getElementById('analyze-hint');
 
     loadingEl.classList.remove('hidden');
     emptyEl.classList.add('hidden');
@@ -924,7 +895,7 @@ async function loadSourceSoftware() {
     state.mode = 'organize';
     updateModeIndicator(); // 更新模式指示器
     const processBtnSpan = document.querySelector('#process-btn span');
-    if (processBtnSpan) processBtnSpan.textContent = '批量入库整理';
+    if (processBtnSpan) processBtnSpan.textContent = '核对并处理';
 
     try {
         const data = await apiCall('/software');
@@ -935,10 +906,7 @@ async function loadSourceSoftware() {
         state.sourceSoftware = data.software;
         state.targetSoftware = [];
         state.isAnalyzed = false;
-        state.deletedGroups = new Set(); // Reset deleted groups on reload
-
-        // 更新统计
-        updateStats();
+        resetReview();
 
         // 将源文件转为分组格式显示（每个文件单独一组）
         state.analysisGroups = state.sourceSoftware.map(software => ({
@@ -957,18 +925,19 @@ async function loadSourceSoftware() {
             }
         });
 
-        if (state.analysisGroups.length > 0) {
-            hintEl.classList.remove('hidden');
-            renderGroups();
-        } else {
-            emptyEl.classList.remove('hidden');
-            hintEl.classList.add('hidden');
-        }
+        updateStats();
+        renderGroups();
 
     } catch (error) {
+        state.analysisGroups = [];
+        state.sourceSoftware = [];
+        state.targetSoftware = [];
+        resetReview();
+        updateStats();
+        renderGroups();
         showNotification('加载失败: ' + error.message, 'error');
-        emptyEl.classList.remove('hidden');
     } finally {
+        state.loadingSource = false;
         loadingEl.classList.add('hidden');
     }
 }
@@ -987,7 +956,7 @@ function updateStats() {
     // 更新批量按钮文字
     const processBtnSpan = document.querySelector('#process-btn span');
     if (processBtnSpan) {
-        processBtnSpan.textContent = state.mode === 'deduplicate' ? '执行清理计划' : '批量入库整理';
+        processBtnSpan.textContent = '核对并处理';
     }
 
     // 更新批量处理按钮状态
@@ -1017,12 +986,7 @@ function updateModeIndicator() {
     if (config.show) {
         indicator.style.display = 'inline-flex';
 
-        // 构建显示文本：模式名 + AI 标签（如果启用）
-        let displayText = config.text;
-        if (state.useAI) {
-            displayText += ' · AI';
-        }
-        label.textContent = displayText;
+        label.textContent = config.text;
 
         // 更新图标
         const icon = indicator.querySelector('i');
@@ -1039,15 +1003,12 @@ function updateModeIndicator() {
 // ==============================================================================
 
 async function inputManagement() {
-    if (state.isAnalyzing) {
+    if (state.loadingSource || state.isAnalyzing) {
         showNotification('分析正在进行中...', 'warning');
         return;
     }
 
-    if (state.sourceSoftware.length === 0) {
-        showNotification('源目录没有可分析的文件', 'warning');
-        return;
-    }
+    const previousMode = state.mode;
 
     state.isAnalyzing = true;
     state.mode = 'analyze';
@@ -1055,22 +1016,14 @@ async function inputManagement() {
 
     const loadingEl = document.getElementById('loading-state');
     const listEl = document.getElementById('groups-list');
-    const hintEl = document.getElementById('analyze-hint');
 
     loadingEl.classList.remove('hidden');
     listEl.classList.add('hidden');
-    hintEl.classList.add('hidden');
 
     const btn = document.getElementById('analyze-btn');
-    const originalContent = '<i class="fa-solid fa-inbox"></i> <span>文件入库扫描</span>';
+    const originalContent = btn.innerHTML;
 
     let effectiveUseAI = state.useAI;
-
-    // 根据是否使用 AI 显示不同文本
-    if (!state.useAI) {
-        // 非 AI 模式时的轻量引导
-        showNotification('提示：开启右上角 AI 开关可获得更精准的智能分组建议', 'info');
-    }
 
     if (effectiveUseAI && !isAIProviderReady(state.currentEngine)) {
         showNotification(`AI 引擎 (${state.currentEngine}) 未配置，已使用本地规则继续`, 'warning');
@@ -1078,11 +1031,7 @@ async function inputManagement() {
     }
 
     if (effectiveUseAI) effectiveUseAI = await localModelReady();
-    if (effectiveUseAI) {
-        btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i> <span>AI 分析中...</span>';
-    } else {
-        btn.innerHTML = '<i class="fa-solid fa-filter fa-bounce"></i> <span>规则匹配中...</span>';
-    }
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>分析中...</span>';
 
     try {
         // 调用 分析 API (aiAnalyze 改名)
@@ -1091,7 +1040,9 @@ async function inputManagement() {
             use_ai: effectiveUseAI // AI 未配置时自动降级为本地规则
         });
 
+        resetReview();
         state.analysisGroups = result.groups || [];
+        state.sourceSoftware = result.source_software || [];
         state.targetSoftware = result.target_software || [];
         state.isAnalyzed = true;
 
@@ -1141,13 +1092,10 @@ async function inputManagement() {
         });
 
         renderGroups();
-
-        const matchedGroups = state.analysisGroups.filter(g => g.files.length > 1).length;
-        const aiCount = state.analysisGroups.filter(g => g.match_source?.startsWith('ai_')).length;
-        const methodText = aiCount ? `AI 辅助 · ${aiCount} / 规则匹配` : '规则匹配';
-        showNotification(`${methodText}完成！找到 ${matchedGroups} 个匹配组`, 'success');
-
     } catch (error) {
+        state.mode = previousMode;
+        updateModeIndicator();
+        renderGroups();
         showNotification('分析失败: ' + error.message, 'error');
     } finally {
         state.isAnalyzing = false;
@@ -1167,7 +1115,7 @@ function computeDuplicateGroupCacheKey(group) {
 }
 
 async function deduplicateFiles() {
-    if (state.isAnalyzing) return;
+    if (state.loadingSource || state.isAnalyzing) return;
 
     // 切换模式
     state.mode = 'deduplicate';
@@ -1178,12 +1126,10 @@ async function deduplicateFiles() {
     const loadingEl = document.getElementById('loading-state');
     const listEl = document.getElementById('groups-list');
     const emptyEl = document.getElementById('empty-state');
-    const hintEl = document.getElementById('analyze-hint');
 
     loadingEl.classList.remove('hidden');
     listEl.classList.add('hidden');
     emptyEl.classList.add('hidden');
-    hintEl.classList.add('hidden');
 
     // 按钮状态
     const btn = document.getElementById('dedupe-btn');
@@ -1200,13 +1146,11 @@ async function deduplicateFiles() {
             emptyEl.classList.remove('hidden');
         }
 
+        resetReview();
         state.analysisGroups = result.groups || [];
         state.sourceSoftware = []; // 查重模式下清空源
-        state.targetSoftware = []; // 显示用，这里不重要
-        state.deletedGroups = new Set(); // Reset deleted groups for deduplication
-
-        // 更新统计 (只显示清理计划分组)
-        document.getElementById('stat-groups').textContent = state.analysisGroups.length;
+        state.targetSoftware = state.analysisGroups.flatMap(group => group.files);
+        updateStats();
 
         // 自动勾选保留规则：
         // 1. 硬保护策略永远勾选。
@@ -1231,12 +1175,11 @@ async function deduplicateFiles() {
 
         renderGroups();
 
-        // 更新清理按钮状态
-        updateCleanupButtonState();
+
 
         // 更新操作按钮文字
         const processBtnSpan = document.querySelector('#process-btn span');
-        if (processBtnSpan) processBtnSpan.textContent = '执行清理计划';
+        if (processBtnSpan) processBtnSpan.textContent = '核对并处理';
 
         showNotification(`清理计划已生成：${result.count} 组疑似重复`, 'success');
 
@@ -1355,19 +1298,55 @@ function applyAIRecommendationsToUI(groupHashMap) {
 // 渲染分组列表
 // ==============================================================================
 
+function resetReview() {
+    state.deletedGroups = new Set();
+    state.hiddenGroups = new Set();
+    document.getElementById('review-query').value = '';
+    document.getElementById('review-filter').value = 'all';
+}
+
+function filterGroups() {
+    const query = document.getElementById('review-query').value.trim().toLowerCase();
+    const mode = document.getElementById('review-filter').value;
+    state.hiddenGroups = new Set();
+    let visible = 0;
+    for (const card of document.querySelectorAll('#groups-list .group-card')) {
+        const index = Number(card.dataset.group);
+        const group = state.analysisGroups[index];
+        const matches = mode === 'all' ||
+            (mode === 'review' && card.dataset.review === 'true') ||
+            (mode === 'delete' && card.querySelector('.delete-candidate')) ||
+            (mode === 'protected' && card.querySelector('.retention-protected'));
+        card.hidden = !matches || (query !== '' && ![group.name, group.software_name,
+            ...group.files.flatMap(f => [f.path, f.filename, f.chosenTarget])]
+            .some(value => value?.toLowerCase().includes(query)));
+        if (card.hidden) state.hiddenGroups.add(index);
+        else visible++;
+    }
+    const total = state.analysisGroups.length;
+    document.getElementById('stat-groups').textContent = visible === total ? total : visible + '/' + total;
+    document.getElementById('restore-groups').hidden = !state.deletedGroups?.size;
+    document.getElementById('no-results').hidden = !total || visible > 0;
+    document.getElementById('process-btn').disabled = !visible;
+}
+
 function renderGroups() {
     const emptyEl = document.getElementById('empty-state');
     const listEl = document.getElementById('groups-list');
 
     if (state.analysisGroups.length === 0) {
         emptyEl.classList.remove('hidden');
+        listEl.replaceChildren();
         listEl.classList.add('hidden');
+        filterGroups();
         return;
     }
 
     emptyEl.classList.add('hidden');
     listEl.classList.remove('hidden');
 
+    const controls = 'input, button, select';
+    const focusIndex = [...listEl.querySelectorAll(controls)].indexOf(document.activeElement);
     listEl.innerHTML = state.analysisGroups.map((group, groupIndex) => {
         // Skip deleted groups
         if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return '';
@@ -1397,22 +1376,23 @@ function renderGroups() {
 
         const cleanupSummary = isDuplicateGroup ? `
             <div class="cleanup-summary">
-                <span><i class="fa-solid fa-shield-halved"></i> 已保护 ${protectedCount} 个</span>
-                <span><i class="fa-solid fa-broom"></i> 可清理 ${deleteCandidateCount} 个</span>
+                <span><i class="fa-solid fa-shield-halved"></i> 已保护 ${protectedCount}</span>
+                <span><i class="fa-solid fa-broom"></i> 可清理 ${deleteCandidateCount}</span>
                 ${retentionSummary.policy?.keep_latest ? `<span>策略：保留最近 ${escapeHtml(retentionSummary.policy.keep_latest)} 个版本</span>` : ''}
                 ${retentionSummary.policy?.never_delete ? '<span>策略：此分组永不清理</span>' : ''}
             </div>
         ` : '';
 
         return `
-        <div class="${cardClass}" data-group="${groupIndex}">
+        <div class="${cardClass}" data-group="${groupIndex}"
+             data-review="${labels.some(x => ['同版本', '需核对', '同时修改', '未匹配'].includes(x))}">
             <div class="group-header">
                 <div class="group-title">
                     <input type="checkbox" class="group-checkbox"
                            ${group.files.every(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`)) ? 'checked' : ''}
                            onclick="toggleGroupAll(${groupIndex}, this.checked)">
                     <i class="fa-solid fa-cube"></i>
-                    <span class="group-name" title="${safeGroupName}">${safeGroupName}</span>
+                    <span class="group-name" translate="no" title="${safeGroupName}">${safeGroupName}</span>
                     <span class="group-count">${group.files?.length || 0} 个文件</span>
                     ${hasTarget ? '<span class="match-badge">有匹配</span>' : ''}
                 </div>
@@ -1430,8 +1410,8 @@ function renderGroups() {
                             </button>
                         ` : ''}
                     ` : ''}
-                    <button class="btn-icon-only text-danger" onclick="deleteGroup(${groupIndex})" title="移除此组 (不影响文件)">
-                        <i class="fa-solid fa-trash"></i>
+                    <button class="btn-icon-only" onclick="deleteGroup(${groupIndex})" title="本次排除该组">
+                        <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
             </div>
@@ -1493,7 +1473,7 @@ function renderGroups() {
                 const normPath = normalizePath(path);
                 const isSelected = normPath === normSuggested ? 'selected' : '';
 
-                targetOptions += `<option value="${escapeHtml(path)}" ${isSelected}>${icon} ${escapeHtml(displayName)}</option>`;
+                targetOptions += `<option value="${escapeHtml(path)}" ${isSelected}>${escapeHtml(displayName)}</option>`;
                 addedPaths.add(path);
             };
 
@@ -1574,7 +1554,7 @@ function renderGroups() {
                         </div>
                     ` : `
                         <div class="file-col-target">
-                            <span class="existing-path" title="${safeExistingPathLabel}">📁 ${safeExistingPathLabel}</span>
+                            <span class="existing-path" translate="no" title="${safeExistingPathLabel}">${safeExistingPathLabel}</span>
                         </div>
                     `;
 
@@ -1592,7 +1572,7 @@ function renderGroups() {
                         <div class="file-col-name">
                             <i class="fa-solid ${isSource ? 'fa-arrow-right-to-bracket' : 'fa-folder-tree'}"></i>
                             <div class="file-name-stack">
-                                <span class="filename" title="${safeFilename}">${safeFilename}</span>
+                                <span class="filename" translate="no" title="${safeFilename}">${safeFilename}</span>
                                 <div class="file-badges">
                                     <span class="category-tag ${categoryClass}">${safeCategoryName}</span>
                                     ${labels[fileIndex] ? `<span class="version-state ${labels[fileIndex] === '最新版' || labels[fileIndex] === '最近修改' ? 'newest' : ''}">${labels[fileIndex]}</span>` : ''}
@@ -1620,7 +1600,12 @@ function renderGroups() {
             </div>
         </div>
     `}).join('');
-
+    for (const card of listEl.querySelectorAll('.group-card')) {
+        const box = card.querySelector('.group-checkbox');
+        box.indeterminate = !box.checked && !!card.querySelector('.file-row input:checked');
+    }
+    filterGroups();
+    if (focusIndex >= 0) listEl.querySelectorAll(controls)[focusIndex]?.focus({preventScroll: true});
 }
 
 function toggleFileKeep(path, checked, groupIndex) {
@@ -1656,31 +1641,6 @@ async function toggleVersionLock(index, position, button) {
     } finally {
         button.disabled = false;
     }
-}
-
-/**
- * 更新清理按钮状态
- * 
- * 在查重模式下，如果有任何未选中的文件（即将被删除），
- * 则启用"清理重复文件"按钮。
- */
-function updateCleanupButtonState() {
-    if (state.mode !== 'deduplicate') return;
-
-    const processBtn = document.getElementById('process-btn');
-    if (!processBtn) return;
-
-    // 用户需求变更：不再禁用按钮，点击后由处理逻辑判断是否有选中文件
-    // 始终启用按钮
-    processBtn.disabled = false;
-    processBtn.classList.remove('disabled');
-
-    // 强制确保样式生效
-    processBtn.style.opacity = '1';
-    processBtn.style.cursor = 'pointer';
-    processBtn.style.pointerEvents = 'auto';
-
-    console.log('[ButtonState] Forced enabled per user request');
 }
 
 function toggleGroupAll(groupIndex, checked) {
@@ -1765,15 +1725,7 @@ function deleteGroup(groupIndex) {
     // Add to deleted set
     state.deletedGroups.add(groupIndex);
 
-    // Uncheck all files in this group to prevent batch processing
-    toggleGroupAll(groupIndex, false);
-
-    // Re-render UI
     renderGroups();
-    updateStats();
-
-    // Show feedback toast (optional)
-    // showNotification('分组已移除', 'info'); 
 }
 
 // Make deleteGroup available globally for onclick handlers
@@ -1799,7 +1751,7 @@ function buildBatchPlan() {
     const seenTransfers = new Set();
 
     state.analysisGroups.forEach((group, groupIndex) => {
-        if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return;
+        if (state.deletedGroups?.has(groupIndex) || state.hiddenGroups?.has(groupIndex)) return;
 
         const sources = group.files.filter(f => f.location === 'source');
         const skipCleanup = sources.length && !sources.some(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
@@ -1849,16 +1801,30 @@ function buildBatchPlan() {
 async function reviewDestinations(plan) {
     const paths = plan.toTransfer.map(destinationPathForTransfer);
     if (new Set(paths).size !== paths.length) throw new Error('多个源文件指向同一目标，请调整目录');
-    if (paths.length) {
-        const result = await apiCall('/transfer/preview', 'POST', {files: paths});
+    if (paths.length || plan.toDelete.length) {
+        const result = await apiCall('/transfer/preview', 'POST', {
+            files: paths.concat(plan.toDelete),
+            sources: plan.toTransfer.map(item => item.path)
+        });
+        plan.stamps = result.stamps;
+        plan.trash = result.trash;
+        if (plan.toDelete.some(path => result.stamps[path] === 'missing')) {
+            throw new Error('文件已变化，请重新扫描');
+        }
         const protectedPaths = new Set(result.protected);
-        plan.conflicts = result.existing.filter(path => !protectedPaths.has(path));
+        const existing = new Set(result.existing);
+        plan.conflicts = paths.filter(path => existing.has(path) && !protectedPaths.has(path));
+        plan.toDelete = plan.toDelete.filter(path => {
+            if (!protectedPaths.has(path)) return true;
+            plan.protectedSkipped.push(path);
+            return false;
+        });
         plan.toTransfer = plan.toTransfer.filter((item, i) => {
             if (!protectedPaths.has(paths[i])) return true;
             if (!plan.protectedSkipped.includes(item.filename)) plan.protectedSkipped.push(item.filename);
             return false;
         });
-        plan.blocked = protectedPaths.size;
+        plan.blocked = paths.length - plan.toTransfer.length;
     }
     if (plan.blocked || plan.noTarget.length) plan.toDelete = [];
 }
@@ -1901,13 +1867,16 @@ function ensureBatchReviewModal() {
 }
 
 function renderBatchReviewSummary(plan) {
-    const deletePreview = plan.toDelete.slice(0, 8).map(path => {
-        const filename = path.split('/').pop() || path;
+    const moves = plan.toTransfer.map(item =>
+        `<div class="batch-review-item"><i class="fa-solid fa-arrow-right"></i>
+            <span translate="no">${escapeHtml(destinationPathForTransfer(item))}</span></div>`
+    ).join('');
+    const deletePreview = plan.toDelete.map(path => {
         return `
             <div class="batch-review-item delete" title="${escapeHtml(path)}">
                 <i class="fa-solid fa-trash-can"></i>
-                <span>${escapeHtml(filename)}</span>
-                <em>删除</em>
+                <span translate="no">${escapeHtml(path)}</span>
+                <em>${plan.trash ? '移到废纸篓' : '永久删除'}</em>
             </div>
         `;
     }).join('');
@@ -1925,7 +1894,6 @@ function renderBatchReviewSummary(plan) {
             <em>保留</em>
         </div>`
     ).join('');
-    const extraDeleteCount = Math.max(0, plan.toDelete.length - 8);
     const extraNoTargetCount = Math.max(0, plan.noTarget.length - 6);
     const extraProtectedCount = Math.max(0, plan.protectedSkipped.length - 6);
 
@@ -1936,19 +1904,21 @@ function renderBatchReviewSummary(plan) {
             <div class="batch-review-stat"><strong>${plan.protectedSkipped.length}</strong><span>受保护跳过</span></div>
             <div class="batch-review-stat"><strong>${plan.noTarget.length}</strong><span>未选目标</span></div>
         </div>
+        ${state.hiddenGroups?.size || state.deletedGroups?.size ? '<p>仅处理当前显示的分组。</p>' : ''}
+        ${moves ? `<div class="batch-review-section"><h4>入库位置</h4><div class="batch-review-list">${moves}</div></div>` : ''}
         ${plan.conflicts.length ? `
             <div class="batch-review-section">
                 <h4>同名冲突 · ${plan.conflicts.length}</h4>
                 ${plan.toDelete.length ? '<p>跳过同名文件时，本批次不清理旧版。</p>' : ''}
                 <div class="batch-review-list">${plan.conflicts.map(path =>
-                    `<div class="batch-review-item warning"><i class="fa-solid fa-copy"></i><span>${escapeHtml(path)}</span></div>`
+                    `<div class="batch-review-item warning"><i class="fa-solid fa-copy"></i><span translate="no">${escapeHtml(path)}</span></div>`
                 ).join('')}</div>
             </div>
         ` : ''}
         ${deletePreview ? `
             <div class="batch-review-section">
                 <h4>待清理文件预览</h4>
-                <div class="batch-review-list">${deletePreview}${extraDeleteCount ? `<div class="batch-review-more">还有 ${extraDeleteCount} 个未显示</div>` : ''}</div>
+                <div class="batch-review-list">${deletePreview}</div>
             </div>
         ` : ''}
         ${noTargetPreview ? `
@@ -1977,6 +1947,7 @@ function showBatchReviewDialog(plan) {
         const previousFocus = document.activeElement;
 
         summary.innerHTML = renderBatchReviewSummary(plan);
+        modal.querySelector('.modal-body').scrollTop = 0;
         overwriteInput.hidden = !plan.conflicts.length;
         overwriteInput.textContent = `覆盖并执行 (${plan.conflicts.length})`;
         confirmBtn.textContent = plan.conflicts.length ? '跳过同名并执行' : '执行';
@@ -2021,8 +1992,11 @@ async function batchProcess() {
         return;
     }
 
-    if (state.processing || state.isAnalyzing) return;
+    if (state.processing || state.loadingSource || state.isAnalyzing) return;
     state.processing = true;
+    const app = document.getElementById('app');
+    const trigger = document.activeElement;
+    app.inert = true;
     try {
         const groups = state.analysisGroups;
         const plan = buildBatchPlan();
@@ -2032,6 +2006,8 @@ async function batchProcess() {
         showNotification(error.message, 'error');
     } finally {
         state.processing = false;
+        app.inert = false;
+        trigger?.focus({preventScroll: true});
     }
 }
 
@@ -2068,6 +2044,10 @@ async function executeBatch(plan) {
             const result = await apiCall('/transfer', 'POST', {
                 files: [item.path],
                 destination: item.destination,
+                expected: {
+                    [item.path]: plan.stamps[item.path],
+                    [destinationPathForTransfer(item)]: plan.stamps[destinationPathForTransfer(item)]
+                },
                 overwrite: conflict && overwrite
             });
 
@@ -2099,7 +2079,10 @@ async function executeBatch(plan) {
             skippedDelete = plan.toDelete.length;
         } else {
             try {
-                const result = await apiCall('/delete', 'POST', { files: plan.toDelete });
+                const result = await apiCall('/delete', 'POST', {
+                    files: plan.toDelete,
+                    expected: Object.fromEntries(plan.toDelete.map(path => [path, plan.stamps[path]]))
+                });
                 successDelete = result.success?.length || 0;
                 failedDelete = result.failed || [];
             } catch (e) {
@@ -2539,13 +2522,18 @@ function showNotification(message, type = 'info') {
 // ==============================================================================
 
 function bindEvents() {
+    document.getElementById('review-query').addEventListener('input', filterGroups);
+    document.getElementById('review-filter').addEventListener('change', filterGroups);
+    document.getElementById('restore-groups').addEventListener('click', () => {
+        state.deletedGroups.clear();
+        renderGroups();
+    });
     setupSettingsTabs(); // 初始化设置标签页事件
 
     // 打开设置模态框
     document.getElementById('settings-btn').addEventListener('click', () => {
         openModal('settings-modal');
-        // 打开设置时检查 AI 状态
-        checkAIStatus();
+        if (document.getElementById('tab-models').classList.contains('active')) checkAIStatus();
     });
     document.getElementById('close-settings').addEventListener('click', () => closeModal('settings-modal'));
     document.getElementById('history-btn').addEventListener('click', () => {
@@ -2560,7 +2548,9 @@ function bindEvents() {
 
     document.getElementById('close-dir-picker').addEventListener('click', closeDirPicker);
     document.getElementById('close-add-category').addEventListener('click', closeAddCategoryModal);
-    document.getElementById('refresh-btn').addEventListener('click', loadSourceSoftware);
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+        if (!state.isAnalyzing) loadSourceSoftware();
+    });
 
     // AI 引擎选择
     const engineLabels = {
@@ -2610,13 +2600,6 @@ function bindEvents() {
         });
     }
 
-    // 页面加载2秒后自动检查一次所有引擎状态
-    setTimeout(() => {
-        checkAIStatus();
-    }, 2000);
-
-    // 启动选中引擎的状态轮询（30秒一次）
-    startStatusPolling();
 
     document.getElementById('engine-dropdown-btn').addEventListener('click', () => {
         document.getElementById('engine-dropdown-menu').classList.toggle('show');

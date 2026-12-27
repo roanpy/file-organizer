@@ -10,6 +10,7 @@ Contains:
 
 import os
 import shutil
+import sys
 import tempfile
 from typing import Any, Dict, Optional
 
@@ -99,6 +100,16 @@ def move_software(
                 pass
 
 
+def _trash_macos(path):
+    from Foundation import NSFileManager, NSURL
+
+    ok, _, _ = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+        NSURL.fileURLWithPath_(path), None, None
+    )
+    if not ok:
+        raise OSError("Could not move file to Trash")
+
+
 def delete_software(file_path: str) -> Dict[str, Any]:
     """
     Delete a software package.
@@ -114,7 +125,10 @@ def delete_software(file_path: str) -> Dict[str, Any]:
 
     try:
         filename = os.path.basename(file_path)
-        os.remove(file_path)
+        if sys.platform == "darwin":
+            _trash_macos(file_path)
+        else:
+            os.remove(file_path)
 
         # Log deletion history (JSON - legacy compatibility)
         save_history_item(filename, "deleted", {"path": file_path})

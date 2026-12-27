@@ -15,6 +15,42 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_review_rejects_changed_source_destination_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox, library = Path(tmp) / "in", Path(tmp) / "out"
+            inbox.mkdir()
+            library.mkdir()
+            source, target = inbox / "a.txt", library / "a.txt"
+            source.write_text("new")
+            cfg = {"source_dir": str(inbox), "categories": {"docs": {"target_dir": str(library)}}}
+            review = server.PreviewRequest(files=[str(target)], sources=[str(source)])
+            with patch.object(server, "load_config", return_value=cfg):
+                for changed in (target, source, target):
+                    stamps = server.preview_transfer(review)["stamps"]
+                    changed.write_text("updated" + str(changed.stat().st_size if changed.exists() else ""))
+                    request = server.TransferRequest(files=review.sources, destination=str(library),
+                                                     overwrite=True, expected=stamps)
+                    with self.assertRaises(HTTPException) as error:
+                        server.transfer_software(request)
+                    self.assertEqual(error.exception.status_code, 409)
+                    if changed == target:
+                        with self.assertRaises(HTTPException) as error:
+                            server.delete_software_files(server.DeleteRequest(files=review.files, expected=stamps))
+                        self.assertEqual(error.exception.status_code, 409)
+                    self.assertTrue(source.exists() and target.exists())
+
+    def test_trash_failure_never_falls_back_to_permanent_deletion(self):
+        from software_organizer import transfer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.txt"
+            path.write_text("keep")
+            with patch.object(transfer.sys, "platform", "darwin"), patch.object(
+                transfer, "_trash_macos", side_effect=OSError("unavailable")
+            ):
+                self.assertFalse(transfer.delete_software(str(path))["success"])
+            self.assertEqual(path.read_text(), "keep")
+
     def test_locked_version_survives_overwrite_and_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox, library = Path(tmp) / "in", Path(tmp) / "out"

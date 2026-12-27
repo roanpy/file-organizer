@@ -63,6 +63,10 @@ Open oMLX or Ollama settings to discover chat models. Choose a listed model and 
 File Organizer is a local file-management tool, not a cloud storage service or a background synchronizer. It does not upload files by default. When an AI provider is enabled, the provider may receive file names and non-absolute folder labels needed for suggestions; full local filesystem paths are resolved locally and are not sent in batch path prompts.
 
 Transfers and cleanup require user confirmation. Same-name targets are not overwritten unless the confirmation dialog explicitly enables overwrite. File operations are restricted to configured source and target roots.
+Search and filters apply to entire groups. Review & Run only processes visible groups. Restore excluded groups before rescanning to keep their selections. Configure optional assistance under Settings → AI Models.
+
+The desktop review checks file metadata again before each operation. Rescan if files change. Cleanup uses Trash on macOS and stops for that file if Trash is unavailable. Other platforms delete permanently. Overwriting a destination does not move its previous contents to Trash.
+
 Lock a library version to protect its path from both cleanup and overwrite. Checkboxes apply to the current batch only. AI suggestions do not change your selections.
 
 ## Development Assistance
