@@ -6086,13 +6086,28 @@ label {
     border-bottom: none;
 }
 
-/* 源文件高亮 */
-.group-files .file-row.source {
-    background: rgba(var(--success-rgb), 0.05);
+/* Selection is temporary. Locks, conflicts and cleanup have separate indicators. */
+.group-files .file-row:has(.file-col-check input:checked) {
+    background: rgba(var(--success-rgb), 0.09);
 }
 
-.group-files .file-row.source:hover {
-    background: rgba(var(--success-rgb), 0.08);
+.group-files .file-row:has(.file-col-check input:checked):hover {
+    background: rgba(var(--success-rgb), 0.13);
+}
+
+.group-files .file-row:is(.skipped-source, .skipped-target),
+.group-files .file-row.overwrite-review:not(:has(input:checked)) {
+    background: rgba(0, 0, 0, 0.19);
+}
+
+.group-files .file-row:is(.skipped-source, .skipped-target) .filename,
+.group-files .file-row.overwrite-review:not(:has(input:checked)) .filename {
+    color: #9aa9bc;
+}
+
+.group-files .file-row.overwrite-review .file-decision-hint {
+    background: rgba(var(--warning-rgb), 0.13);
+    color: #f4cc88;
 }
 
 .group-files .file-row.retention-protected {
@@ -6112,7 +6127,6 @@ label {
     background: rgba(0, 0, 0, 0.22);
 }
 
-.group-files .file-row.skipped-source .filename,
 .group-files .file-row.delete-candidate .file-col-location,
 .group-files .file-row.delete-candidate .file-col-size,
 .group-files .file-row.delete-candidate .file-col-version,
