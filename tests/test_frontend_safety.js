@@ -138,6 +138,16 @@ async function checkReview() {
     };
     await context.executeBatch(review);
     assert.deepEqual(calls, ['/transfer', '/delete']);
+    const alerts = [];
+    context.showNotification = (_, type) => alerts.push(type);
+    state.retentionRules = null;
+    assert.equal(await context.saveRetentionRules(), false);
+    assert.equal(calls.length, 2);
+    state.retentionRules = {global_keep_latest: 2};
+    context.apiCall = async () => ({status: 'error', rules: {global_keep_latest: 0}});
+    assert.equal(await context.saveRetentionRules(), false);
+    assert.equal(state.retentionRules.global_keep_latest, 2);
+    assert.deepEqual(alerts, ['error', 'error']);
 }
 checkReview().then(() => console.log('Frontend safety checks passed.'))
     .catch(error => { console.error(error); process.exitCode = 1; });

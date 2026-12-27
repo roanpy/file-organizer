@@ -466,6 +466,10 @@ function parseRetentionList(value) {
 }
 
 async function saveRetentionRules(showToast = true) {
+    if (!state.retentionRules) {
+        showNotification('请先重新加载清理策略', 'error');
+        return false;
+    }
     const keepLatestInput = document.getElementById('retention-global-keep-latest');
     const keywordInput = document.getElementById('retention-protected-keywords');
     const directoryInput = document.getElementById('retention-protected-directories');
@@ -479,6 +483,7 @@ async function saveRetentionRules(showToast = true) {
 
     try {
         const result = await apiCall('/retention-rules', 'PUT', payload);
+        if (result.status !== 'success') throw new Error('保存失败');
         state.retentionRules = result.rules || { ...state.retentionRules, ...payload };
         renderRetentionSettings();
         const suffix = state.mode === 'deduplicate' ? '，重新生成清理计划后生效' : '';

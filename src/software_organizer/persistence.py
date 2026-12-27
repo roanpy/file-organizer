@@ -26,6 +26,26 @@ _lock_index = (None, {})
 _retention_rules_cache = None
 
 
+class ProtectionRulesError(Exception):
+    """Existing rules could not be read safely."""
+
+
+def _read_rules(path):
+    try:
+        ensure_private_file(path)
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except FileNotFoundError:
+        if not os.path.islink(path):
+            return {}
+        raise ProtectionRulesError from None
+    except (OSError, ValueError, RecursionError):
+        raise ProtectionRulesError from None
+    if not isinstance(data, dict):
+        raise ProtectionRulesError
+    return data
+
+
 def _default_retention_rules() -> Dict[str, Any]:
     """Default cleanup protection policy."""
     return {
@@ -88,18 +108,11 @@ def load_keep_rules() -> Dict[str, bool]:
     if _keep_rules_cache is not None:
         return _keep_rules_cache
 
-    if not os.path.exists(KEEP_RULES_FILE):
-        _keep_rules_cache = {}
-        return _keep_rules_cache
-
-    try:
-        ensure_private_file(KEEP_RULES_FILE)
-        with open(KEEP_RULES_FILE, "r", encoding="utf-8") as f:
-            _keep_rules_cache = json.load(f)
-            return _keep_rules_cache
-    except Exception as e:
-        print(f"Error loading keep rules: {e}")
-        return {}
+    loaded = _read_rules(KEEP_RULES_FILE)
+    if not all(isinstance(value, bool) for value in loaded.values()):
+        raise ProtectionRulesError
+    _keep_rules_cache = loaded
+    return loaded
 
 
 def save_keep_rule(
@@ -191,26 +204,15 @@ def load_retention_rules() -> Dict[str, Any]:
         return _retention_rules_cache
 
     defaults = _default_retention_rules()
-    if not os.path.exists(RETENTION_RULES_FILE):
-        _retention_rules_cache = defaults
-        return _retention_rules_cache
-
-    try:
-        ensure_private_file(RETENTION_RULES_FILE)
-        with open(RETENTION_RULES_FILE, "r", encoding="utf-8") as f:
-            loaded = json.load(f)
-        if not isinstance(loaded, dict):
-            loaded = {}
-        defaults.update(loaded)
-        defaults.setdefault("software_policies", {})
-        defaults.setdefault("protected_directories", [])
-        defaults.setdefault("protected_keywords", [])
-        _retention_rules_cache = defaults
-        return _retention_rules_cache
-    except Exception as e:
-        print(f"Error loading retention rules: {e}")
-        _retention_rules_cache = defaults
-        return _retention_rules_cache
+    defaults.update(_read_rules(RETENTION_RULES_FILE))
+    policies = defaults["software_policies"]
+    if not isinstance(policies, dict) or not all(isinstance(p, dict) for p in policies.values()):
+        raise ProtectionRulesError
+    for key in ("protected_directories", "protected_keywords"):
+        if not isinstance(defaults[key], list) or not all(isinstance(v, str) for v in defaults[key]):
+            raise ProtectionRulesError
+    _retention_rules_cache = defaults
+    return defaults
 
 
 def save_retention_rules(rules: Dict[str, Any]) -> bool:
@@ -237,12 +239,13 @@ def save_software_retention_policy(
     if not key:
         return {"success": False, "error": "Missing software name"}
 
-    rules = load_retention_rules()
-    policies = rules.setdefault("software_policies", {})
+    rules = dict(load_retention_rules())
+    policies = rules["software_policies"] = dict(rules.get("software_policies", {}))
 
     if reset:
         policies.pop(key, None)
-        save_retention_rules(rules)
+        if not save_retention_rules(rules):
+            return {"success": False, "error": "Failed to save retention policy"}
         return {"success": True, "key": key, "policy": None}
 
     policy = dict(policies.get(key, {}))

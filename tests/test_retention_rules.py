@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -27,6 +28,26 @@ class RetentionRulesTest(unittest.TestCase):
         persistence._retention_rules_cache = None
         persistence._keep_rules_cache = None
         self.tmpdir.cleanup()
+
+    def test_unreadable_rules_do_not_disable_protection_or_get_overwritten(self):
+        for filename, save in [
+            (persistence.KEEP_RULES_FILE, lambda: persistence.save_keep_rule("demo", True)),
+            (persistence.RETENTION_RULES_FILE, lambda: persistence.save_software_retention_policy("demo", reset=True)),
+        ]:
+            for damaged in ("{", "[]"):
+                Path(filename).write_text(damaged)
+                with self.assertRaises(persistence.ProtectionRulesError):
+                    save()
+                self.assertEqual(Path(filename).read_text(), damaged)
+            Path(filename).write_text("{}")
+            self.assertTrue(save())
+
+    def test_failed_reset_preserves_active_policy(self):
+        persistence.save_software_retention_policy("Demo", never_delete=True)
+        with patch.object(persistence, "save_retention_rules", return_value=False):
+            result = persistence.save_software_retention_policy("Demo", reset=True)
+            self.assertFalse(result["success"])
+            self.assertTrue(persistence.load_retention_rules()["software_policies"]["demo"]["never_delete"])
 
     def test_software_policy_keeps_latest_two_versions(self):
         result = persistence.save_software_retention_policy(
