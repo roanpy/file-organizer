@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -46,11 +46,18 @@ from software_organizer.ai_engines import (
     test_deepseek_connection,
     test_gemini_connection,
 )
-from software_organizer.transfer import batch_move, batch_delete
+from software_organizer.transfer import batch_move, batch_delete, file_revision
 from software_organizer.database import get_db
+from software_organizer.persistence import ProtectionRulesError
 
 # Create FastAPI application
 app = FastAPI(title="File Organizer API", version="1.5.3")
+
+
+@app.exception_handler(ProtectionRulesError)
+async def protection_rules_error(request, exc):
+    return JSONResponse(status_code=409, content={"detail": "无法读取保护规则，请检查锁定和清理策略文件"})
+
 
 def get_static_dir() -> str:
     """Get the static files directory."""
@@ -890,7 +897,7 @@ async def update_retention_rules_endpoint(request: Dict[str, Any]):
     """Update global structured retention policies."""
     from software_organizer.persistence import load_retention_rules, save_retention_rules
 
-    rules = load_retention_rules()
+    rules = dict(load_retention_rules())
     if "global_keep_latest" in request:
         try:
             rules["global_keep_latest"] = max(0, int(request["global_keep_latest"]))
@@ -904,8 +911,9 @@ async def update_retention_rules_endpoint(request: Dict[str, Any]):
                 raise HTTPException(status_code=400, detail=f"{key} 必须是数组")
             rules[key] = [str(item) for item in value if str(item).strip()]
 
-    success = save_retention_rules(rules)
-    return {"status": "success" if success else "error", "rules": rules}
+    if not save_retention_rules(rules):
+        raise HTTPException(500, "保存清理策略失败")
+    return {"status": "success", "rules": rules}
 
 
 @app.post("/api/retention/software")
@@ -1602,12 +1610,11 @@ def _protected_paths(paths, config):
 def _file_revision(path):
     # Metadata only: preview must not download cloud file contents.
     try:
-        info = os.stat(path, follow_symlinks=False)
+        return file_revision(path)
     except FileNotFoundError:
         return "missing"
     except OSError:
         raise HTTPException(409, "无法核对文件，请检查目录后重新扫描") from None
-    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
 
 def _check_revisions(paths, expected):

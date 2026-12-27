@@ -16,6 +16,11 @@ from typing import Any, Dict, Optional
 from .config import save_history_item
 
 
+def file_revision(path: str) -> str:
+    info = os.stat(path, follow_symlinks=False)
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
 def move_software(
     source_path: str,
     destination_dir: str,
@@ -79,11 +84,18 @@ def move_software(
     temp_path = None
     try:
         if overwrite and os.path.exists(dest_path):
+            source_revision = file_revision(source_path)
+            target_revision = file_revision(dest_path)
             fd, temp_path = tempfile.mkstemp(prefix=".file-organizer-", dir=destination_dir)
             os.close(fd)
             shutil.copy2(source_path, temp_path)
+            if (file_revision(source_path) != source_revision
+                    or file_revision(dest_path) != target_revision):
+                return {"success": False, "error": "文件已变化，请重新扫描后再处理"}
             os.replace(temp_path, dest_path)
             temp_path = None
+            if file_revision(source_path) != source_revision:
+                return {"success": False, "error": "目标已更新，源文件已变化并保留，请重新扫描"}
             os.remove(source_path)
         else:
             shutil.move(source_path, dest_path)

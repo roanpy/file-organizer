@@ -1,4 +1,6 @@
 import os
+import shutil
+from pathlib import Path
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,28 @@ from software_organizer.transfer import batch_move, move_software
 
 
 class TransferTest(unittest.TestCase):
+    def test_sync_during_copy_preserves_both_files(self):
+        copy = shutil.copy2
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "library"
+            folder.mkdir()
+            source = Path(tmp) / "demo"
+            target = folder / source.name
+            for changed in (source, target):
+                source.write_text("new")
+                target.write_text("old")
+
+                def sync(src, dst):
+                    copy(src, dst)
+                    changed.write_text("sync update")
+
+                with patch("software_organizer.transfer.shutil.copy2", side_effect=sync):
+                    result = move_software(str(source), str(folder), overwrite=True)
+                self.assertFalse(result["success"])
+                self.assertEqual(source.read_text(), "sync update" if changed == source else "new")
+                self.assertEqual(target.read_text(), "sync update" if changed == target else "old")
+                self.assertEqual(list(folder.iterdir()), [target])
+
     def test_move_reports_target_exists_code_without_overwrite(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source_dir = os.path.join(tmpdir, "source")

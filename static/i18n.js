@@ -1,6 +1,9 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '目标已更新，源文件已变化并保留，请重新扫描': 'Target updated. The changed source was kept. Scan again.',
+        '无法读取保护规则，请检查锁定和清理策略文件': 'Cannot read protection rules. Check the lock and retention files.',
+        '请先重新加载清理策略': 'Reload the cleanup policy before saving.',
         '文件已变化，请重新扫描后再处理': 'Files changed. Scan again before continuing.',
         '无法核对文件，请检查目录后重新扫描': 'Cannot verify files. Check the folder and scan again.',
         '本地模型不可用，已使用本地规则': 'Local model unavailable. Using local rules.',

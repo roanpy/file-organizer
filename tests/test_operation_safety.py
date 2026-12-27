@@ -1,4 +1,5 @@
 import inspect
+import asyncio
 import os
 import sys
 import tempfile
@@ -15,6 +16,18 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_failed_global_policy_update_does_not_change_active_rules(self):
+        rules = {"global_keep_latest": 2, "protected_keywords": ["archive"]}
+        with (
+            patch("software_organizer.persistence._retention_rules_cache", rules),
+            patch("software_organizer.persistence.save_retention_rules", return_value=False),
+        ):
+            for keywords in ("invalid", []):
+                with self.assertRaises(HTTPException):
+                    asyncio.run(server.update_retention_rules_endpoint(
+                        {"global_keep_latest": 0, "protected_keywords": keywords}))
+                self.assertEqual(rules, {"global_keep_latest": 2, "protected_keywords": ["archive"]})
+
     def test_changed_source_cannot_replace_reviewed_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox, library = Path(tmp) / "in", Path(tmp) / "out"
