@@ -1,6 +1,8 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '文件已变化，请重新扫描后再处理': 'Files changed. Scan again before continuing.',
+        '无法核对文件，请检查目录后重新扫描': 'Cannot verify files. Check the folder and scan again.',
         '本地模型不可用，已使用本地规则': 'Local model unavailable. Using local rules.',
         '本地模型服务不可用': 'Local model service unavailable',
         'oMLX 模型验证失败': 'oMLX model verification failed',

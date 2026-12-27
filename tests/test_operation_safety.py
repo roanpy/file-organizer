@@ -15,6 +15,47 @@ import server
 
 
 class OperationSafetyTest(unittest.TestCase):
+    def test_changed_sync_target_stops_overwrite_and_entire_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox, library = Path(tmp) / "in", Path(tmp) / "library"
+            inbox.mkdir()
+            library.mkdir()
+            source, target, other = inbox / "a", library / "a", library / "b"
+            source.write_text("incoming")
+            target.write_text("old")
+            other.write_text("keep")
+            cfg = {"source_dir": str(inbox), "categories": {"docs": {"target_dir": str(library)}}}
+            cleanup = server.DeleteRequest(files=[str(other), str(target)])
+            with (
+                patch.object(server, "load_config", return_value=cfg),
+                patch.object(server, "get_db"),
+                patch("software_organizer.transfer.save_history_item"),
+                patch("software_organizer.persistence._keep_rules_cache", {}),
+                patch("software_organizer.persistence._retention_rules_cache", {}),
+            ):
+                cleanup.expected = server.preview_transfer(cleanup)["revisions"]
+                move = server.TransferRequest(files=[str(source)], destination=str(library),
+                                              overwrite=True, expected=cleanup.expected)
+                replacement = library / "sync"
+                replacement.write_text("new")
+                replacement.replace(target)
+                for action, payload in [(server.transfer_software, move),
+                                        (server.delete_software_files, cleanup)]:
+                    with self.assertRaises(HTTPException) as error:
+                        action(payload)
+                    self.assertEqual(error.exception.status_code, 409)
+                self.assertEqual(target.read_text(), "new")
+                self.assertEqual(source.read_text(), "incoming")
+                self.assertEqual(other.read_text(), "keep")
+                move.expected = server.preview_transfer(cleanup)["revisions"]
+                self.assertFalse(server.transfer_software(move)["failed"])
+                self.assertEqual(target.read_text(), "incoming")
+                cleanup.expected = server.preview_transfer(cleanup)["revisions"]
+                target.unlink()
+                with self.assertRaises(HTTPException):
+                    server.delete_software_files(cleanup)
+                self.assertEqual(other.read_text(), "keep")
+
     def test_transfer_preview_move_and_cleanup_with_linked_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             inbox = Path(tmp) / "in"
