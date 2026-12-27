@@ -6131,7 +6131,6 @@ label {
 .group-files .file-row.delete-candidate .file-col-size,
 .group-files .file-row.delete-candidate .file-col-version,
 .group-files .file-row.delete-candidate .file-col-target {
-    opacity: 0.8;
     filter: grayscale(0.5);
 }
 
@@ -6139,7 +6138,7 @@ label {
 .group-files .file-row.delete-candidate .file-col-size,
 .group-files .file-row.delete-candidate .version-tag,
 .group-files .file-row.delete-candidate .modified-date-tag {
-    color: var(--text-disabled);
+    color: var(--text-muted);
 }
 
 .version-state, .ai-note {
@@ -6173,7 +6172,7 @@ label {
 
 .group-files .file-row.delete-candidate .category-tag,
 .group-files .file-row.delete-candidate .location-tag {
-    color: var(--text-disabled);
+    color: var(--text-muted);
     background: rgba(255, 255, 255, 0.06);
 }
 
@@ -7097,4 +7096,82 @@ label {
     #settings-modal .category-formats {
         min-width: 0;
     }
+}
+
+/* System appearance changes colors only, not row geometry or action semantics. */
+@media (prefers-color-scheme: light) {
+    :root {
+        color-scheme: light;
+        --bg-color: #e9ebee;
+        --bg-secondary: #f2f3f5;
+        --glass-bg: #fff;
+        --glass-bg-light: #f7f8fa;
+        --glass-border: #cdd2da;
+        --text-main: #192331;
+        --text-secondary: #354253;
+        --text-muted: #4e5b6b;
+        --text-disabled: #636d79;
+        --primary-color: #145bb5;
+        --primary-hover: #124e9a;
+        --accent-color: #435873;
+        --success-color: #146a50;
+        --warning-color: #814907;
+        --danger-color: #ac2634;
+    }
+    body { background-image: none; }
+    .glass-header, .groups-list { --success-color: var(--primary-color); }
+    .glass-header .btn-warning-style:hover, .glass-header .btn-primary-style:hover,
+    .btn-secondary:hover, .btn-icon-only:hover {
+        background: #e7ebf1;
+        color: var(--text-main);
+    }
+    .ai-toggle-btn:not(.active), .slider-small, .slider { background: #c5ccd5; }
+    .ai-toggle-btn:not(.active) { background: #e2e6eb; border-color: #b6bec9; }
+    .stats-header, .group-card .group-header, .modal-footer,
+    #batch-review-modal .modal-footer, .card-footer, .current-path-display {
+        background: var(--bg-secondary);
+    }
+    .group-card .group-header { background: #e5e8ed; }
+    .group-files, .dir-list, .model-card, .batch-review-section,
+    .batch-log, .cleanup-summary, .btn-secondary, .category-item {
+        background: var(--glass-bg-light);
+    }
+    .group-card .group-count, .group-card .match-badge, .file-decision-hint,
+    .group-card .location-tag, .group-card .category-tag, .group-card .version-tag {
+        background: #dde3eb;
+        color: var(--text-secondary);
+    }
+    .groups-list .file-row:has(.file-col-check input:checked) {
+        background: #e4f0ff;
+    }
+    .groups-list .file-row:has(.file-col-check input:checked):hover { background: #d7e9ff; }
+    .groups-list .file-row:is(.skipped-source, .skipped-target, .delete-candidate),
+    .groups-list .file-row.overwrite-review:not(:has(input:checked)) {
+        background: #edeff2;
+    }
+    .groups-list .file-row:is(.skipped-source, .skipped-target, .delete-candidate) .filename,
+    .groups-list .file-row.overwrite-review:not(:has(input:checked)) .filename,
+    .version-lock { color: var(--text-muted); }
+    .version-state.newest, .ai-note, .version-lock:hover,
+    .version-lock[aria-pressed="true"], .ai-recommendation-badge { color: var(--primary-color); }
+    .group-files .file-row.delete-candidate .file-decision-hint,
+    .btn-mini.danger { background: #fce1e3; color: #94202c; }
+    .group-files .file-row.overwrite-review .file-decision-hint,
+    #batch-overwrite-existing { background: #fff0ce; color: #754100; }
+    #batch-overwrite-existing:hover { background: #ffe3a8; }
+    .modal { background: rgba(30, 36, 45, .38); }
+    .modal-content.glass-panel, .dropdown-menu, .transfer-content { background: white; }
+    .modal-content :is(input:not([type=checkbox]), textarea, select),
+    .group-files select.inline-target-select, .target-select option {
+        color: var(--text-main);
+        background: white;
+        border-color: #9da8b6;
+    }
+    .modal-content :is(input, textarea)::placeholder { color: #616c79; }
+    :is(input, select, textarea, button):focus-visible {
+        outline: 2px solid var(--primary-color);
+        outline-offset: 1px;
+    }
+    ::-webkit-scrollbar-track { background: #f0f1f3; }
+    ::-webkit-scrollbar-thumb { background: #aab2bd; }
 }
