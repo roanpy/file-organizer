@@ -69,6 +69,29 @@ class OperationSafetyTest(unittest.TestCase):
                     ))
             self.assertEqual(private.read_text(), "unchanged")
 
+    def test_picker_follows_only_configured_route_through_sync_alias(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            storage = Path(tmp) / "storage"
+            (storage / "library" / "nested").mkdir(parents=True)
+            (storage / "private").mkdir()
+            alias = home / "Drive"
+            alias.symlink_to(storage, target_is_directory=True)
+            (home / "other").symlink_to(storage, target_is_directory=True)
+            roots = [str(home), str(alias / "library")]
+            with patch.object(server, "_browse_roots", return_value=roots):
+                def names(path):
+                    response = server.browse_directory(server.BrowseRequest(path=str(path)))
+                    return [entry["name"] for entry in response["items"]]
+                self.assertEqual(names(home), ["Drive"])
+                self.assertEqual(names(alias), ["library"])
+                self.assertEqual(names(alias / "library"), ["nested"])
+                with self.assertRaises(HTTPException):
+                    names(alias / "private")
+                with self.assertRaises(HTTPException):
+                    names(home / "other")
+
     def test_browser_limits_ancestor_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
