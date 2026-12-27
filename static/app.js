@@ -1066,23 +1066,13 @@ async function inputManagement() {
 
     let effectiveUseAI = state.useAI;
 
-    // 根据是否使用 AI 显示不同文本
-    if (!state.useAI) {
-        // 非 AI 模式时的轻量引导
-        showNotification('提示：开启右上角 AI 开关可获得更精准的智能分组建议', 'info');
-    }
-
     if (effectiveUseAI && !isAIProviderReady(state.currentEngine)) {
         showNotification(`AI 引擎 (${state.currentEngine}) 未配置，已使用本地规则继续`, 'warning');
         effectiveUseAI = false;
     }
 
     if (effectiveUseAI) effectiveUseAI = await localModelReady();
-    if (effectiveUseAI) {
-        btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i> <span>AI 分析中...</span>';
-    } else {
-        btn.innerHTML = '<i class="fa-solid fa-filter fa-bounce"></i> <span>规则匹配中...</span>';
-    }
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>分析中...</span>';
 
     try {
         // 调用 分析 API (aiAnalyze 改名)
@@ -1143,9 +1133,7 @@ async function inputManagement() {
         renderGroups();
 
         const matchedGroups = state.analysisGroups.filter(g => g.files.length > 1).length;
-        const aiCount = state.analysisGroups.filter(g => g.match_source?.startsWith('ai_')).length;
-        const methodText = aiCount ? `AI 辅助 · ${aiCount} / 规则匹配` : '规则匹配';
-        showNotification(`${methodText}完成！找到 ${matchedGroups} 个匹配组`, 'success');
+        showNotification(`找到 ${matchedGroups} 个匹配组`, 'success');
 
     } catch (error) {
         showNotification('分析失败: ' + error.message, 'error');
@@ -1454,6 +1442,8 @@ function renderGroups() {
                 isProtected ? 'retention-protected' : '',
                 isDeleteCandidate ? 'delete-candidate' : '',
                 isSource && !isSelected ? 'skipped-source' : '',
+                !isSource && !isProtected && conflict ? 'overwrite-review' : '',
+                !isSource && !isProtected && !isSelected && skipCleanup ? 'skipped-target' : '',
                 file.recommended_keep ? 'recommended-keep' : ''
             ].filter(Boolean).join(' ');
             const decisionHint = file.locked ? '已锁定' : isProtected ? '策略保护'
@@ -1621,6 +1611,10 @@ function renderGroups() {
         </div>
     `}).join('');
 
+    for (const card of listEl.querySelectorAll('.group-card')) {
+        const box = card.querySelector('.group-checkbox');
+        box.indeterminate = !box.checked && !!card.querySelector('.file-row input:checked');
+    }
 }
 
 function toggleFileKeep(path, checked, groupIndex) {
