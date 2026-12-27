@@ -1387,27 +1387,33 @@ def batch_analyze_path_suggestions(
 
     try:
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
-        valid_suggestions = []
+        accepted = {}
+        conflicts = set()
         for suggestion in result.get("suggestions", []):
-            item = item_lookup.get(str(suggestion.get("item_id", "")).strip())
-            if item is None:
-                filename = suggestion.get("filename")
-                if filename_counts.get(filename) == 1:
-                    item = next(
-                        software
-                        for software in software_list
-                        if software["filename"] == filename
-                    )
-            if item is None:
+            if not isinstance(suggestion, dict):
+                continue
+            item_id = str(suggestion.get("item_id", "")).strip()
+            filename = suggestion.get("filename")
+            if not item_id and isinstance(filename, str) and filename_counts.get(filename) == 1:
+                item_id = next(k for k, v in item_lookup.items() if v["filename"] == filename)
+            item = item_lookup.get(item_id)
+            if item is None or filename not in (None, item["filename"]):
                 continue
 
             directory_id = str(suggestion.get("suggested_path", "")).strip()
-            if directory_id in directory_lookup:
-                suggestion["suggested_path"] = directory_lookup[directory_id]
-            suggestion["filename"] = item["filename"]
-            suggestion["source_path"] = item.get("path", "")
-            valid_suggestions.append(suggestion)
-        result["suggestions"] = valid_suggestions
-        return result
+            if directory_id != "ROOT" and directory_id not in directory_lookup:
+                continue
+            path = directory_lookup.get(directory_id, "ROOT")
+            if item_id in accepted and accepted[item_id]["suggested_path"] != path:
+                conflicts.add(item_id)
+                continue
+            reason = suggestion.get("reason")
+            accepted[item_id] = {
+                "filename": item["filename"],
+                "source_path": item.get("path", ""),
+                "suggested_path": path,
+                "reason": reason[:500] if isinstance(reason, str) else "",
+            }
+        return {"suggestions": [v for k, v in accepted.items() if k not in conflicts]}
     except Exception:
         return {"error": "AI suggestions unavailable", "suggestions": []}

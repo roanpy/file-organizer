@@ -1,6 +1,7 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        '清理前请为每个分组至少勾选一个保留版本': 'Select at least one version to keep in each group before cleanup.',
         '目标已更新，源文件已变化并保留，请重新扫描': 'Target updated. The changed source was kept. Scan again.',
         '无法读取保护规则，请检查锁定和清理策略文件': 'Cannot read protection rules. Check the lock and retention files.',
         '请先重新加载清理策略': 'Reload the cleanup policy before saving.',

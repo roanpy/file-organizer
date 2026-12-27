@@ -290,6 +290,27 @@ class MatchingRulesTest(unittest.TestCase):
                 self.assertEqual(file_ops.scan_software(), [])
                 self.assertEqual(file_ops.scan_target_software(), [])
 
+    def test_scan_revisions_match_transfer_checks(self):
+        from software_organizer.transfer import file_revision
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "Demo.dmg")
+            with open(path, "w") as stream:
+                stream.write("version one")
+            categories = {"mac": {"target_dir": folder, "formats": [".dmg"]}}
+            with (
+                patch.object(file_ops, "load_config", return_value={"source_dir": folder}),
+                patch.object(file_ops, "get_all_formats", return_value=[".dmg"]),
+                patch.object(file_ops, "get_category_by_extension", return_value="mac"),
+                patch.object(file_ops, "get_categories", return_value=categories),
+            ):
+                original = file_revision(path)
+                self.assertEqual(file_ops.scan_software()[0]["revision"], original)
+                self.assertEqual(file_ops.scan_target_software()[0]["revision"], original)
+                with open(path, "a") as stream:
+                    stream.write(" updated")
+                self.assertNotEqual(file_ops.scan_target_software()[0]["revision"], original)
+
 
 if __name__ == "__main__":
     unittest.main()
