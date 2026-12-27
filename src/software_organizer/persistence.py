@@ -22,6 +22,7 @@ RETENTION_RULES_FILE = os.path.join(DATA_DIR, "retention_rules.json")
 
 
 _keep_rules_cache = None
+_lock_index = (None, {})
 _retention_rules_cache = None
 
 
@@ -51,9 +52,29 @@ def _is_under_directory(path: str, directory: str) -> bool:
     if not path or not directory:
         return False
 
-    abs_path = os.path.abspath(path)
-    abs_dir = os.path.abspath(os.path.expanduser(directory))
-    return abs_path == abs_dir or abs_path.startswith(abs_dir + os.sep)
+    abs_path = os.path.realpath(path)
+    abs_dir = os.path.realpath(os.path.expanduser(directory))
+    return abs_path == abs_dir or abs_path.startswith(os.path.join(abs_dir, ""))
+
+
+def _matching_lock_paths(rules, path):
+    """Match a configured alias and its physical path, not every file with the same name."""
+    if not rules or not os.path.isabs(path):
+        return []
+    global _lock_index
+    # Rules are replaced on save. Index names only; resolve links at decision time.
+    cached, index = _lock_index
+    if cached is not rules:
+        index = {}
+        for key in rules:
+            if os.path.isabs(key):
+                index.setdefault(os.path.basename(key), []).append(key)
+        _lock_index = (rules, index)
+    candidates = index.get(os.path.basename(path), [])
+    if not candidates or candidates == [path]:
+        return candidates
+    resolved = os.path.realpath(path)
+    return [key for key in candidates if key == path or os.path.realpath(key) == resolved]
 
 
 def load_keep_rules() -> Dict[str, bool]:
@@ -95,10 +116,13 @@ def save_keep_rule(
     Returns:
         bool: True if successful.
     """
-    rules = dict(load_keep_rules())
+    current = load_keep_rules()
+    rules = dict(current)
 
     # Use file path as the key
     # Note: Save False instead of deleting, to distinguish "not kept" from "not set"
+    for key in _matching_lock_paths(current, file_path):
+        rules[key] = keep
     rules[file_path] = keep
     try:
         write_json_file(KEEP_RULES_FILE, rules)
@@ -145,7 +169,12 @@ def get_keep_decision(*identifiers: Optional[str]) -> Optional[bool]:
     """Return the first explicit keep decision, allowing path rules to win."""
     rules = load_keep_rules()
     for identifier in identifiers:
-        if identifier and identifier in rules:
+        if not identifier:
+            continue
+        matches = _matching_lock_paths(rules, identifier)
+        if matches:
+            return any(rules[key] for key in matches)
+        if identifier in rules:
             return bool(rules[identifier])
     return None
 

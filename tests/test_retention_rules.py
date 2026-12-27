@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
 
@@ -137,6 +138,26 @@ class RetentionRulesTest(unittest.TestCase):
         self.assertEqual(items[1]["retention_source"], "directory_policy")
         self.assertFalse(items[2]["recommended_keep"])
         self.assertEqual(summary["protected_count"], 1)
+
+    def test_lock_and_exclusion_survive_switch_between_sync_paths(self):
+        base = Path(self.tmpdir.name)
+        library = base / "physical"
+        library.mkdir()
+        alias = base / "Drive"
+        alias.symlink_to(library, target_is_directory=True)
+        item = library / "Example.dmg"
+        item.touch()
+        shortcut = str(alias / item.name)
+        self.assertTrue(persistence.save_keep_rule(shortcut, True))
+        persistence._keep_rules_cache = None
+        self.assertTrue(persistence.get_keep_decision(str(item)))
+        self.assertIsNone(persistence.get_keep_decision(str(base / item.name)))
+        self.assertTrue(persistence._is_under_directory(shortcut, str(library)))
+        self.assertTrue(persistence._is_under_directory(str(item), str(alias)))
+        self.assertTrue(persistence.save_keep_rule(str(item), False))
+        persistence._keep_rules_cache = None
+        self.assertFalse(persistence.get_keep_decision(shortcut))
+        self.assertFalse(persistence.get_keep_decision(str(item)))
 
     def test_path_keep_rule_overrides_legacy_name_rule(self):
         persistence._keep_rules_cache = {

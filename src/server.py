@@ -705,25 +705,33 @@ def browse_directory(request: BrowseRequest):
         while parent not in ancestors:
             ancestors.add(parent)
             parent = os.path.dirname(parent)
-    # Allow navigation to a managed root without listing unrelated siblings.
-    if raw in ancestors and raw not in roots and not any(_is_path_within(raw, r) for r in roots):
-        children = sorted(p for p in ancestors.union(roots) if p != raw and os.path.dirname(p) == raw)
-        return {"current": raw, "parent": os.path.dirname(raw), "items": [
-            {"name": os.path.basename(p) or p, "path": p, "is_dir": True}
-            for p in children if os.path.isdir(p)
-        ]}
-    path = _managed_path(raw, roots, directory=True)
+    # A configured sync root may pass through a link inside the home directory.
+    # Expose only the configured route through that link, never its other children.
+    children = sorted(p for p in ancestors.union(roots) if p != raw and os.path.dirname(p) == raw)
+    routes = [
+        {"name": os.path.basename(p) or p, "path": p, "is_dir": True}
+        for p in children if os.path.isdir(p)
+    ]
+    try:
+        path = _managed_path(raw, roots, directory=True)
+    except HTTPException:
+        if raw not in ancestors:
+            raise
+        return {"current": raw, "parent": os.path.dirname(raw), "items": routes}
     try:
         with os.scandir(path) as entries:
-            items = sorted((
+            items = [
                 {"name": entry.name, "path": entry.path, "is_dir": True}
                 for entry in entries if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
-            ), key=lambda item: item["name"])
+            ]
     except PermissionError:
         raise HTTPException(403, "Permission denied to access this directory") from None
     except OSError:
         raise HTTPException(400, "Path does not exist or is not a directory") from None
 
+    listed = {item["path"] for item in items}
+    items.extend(item for item in routes if item["path"] not in listed)
+    items.sort(key=lambda item: item["name"])
     return {"current": path, "parent": os.path.dirname(path), "items": items}
 
 
