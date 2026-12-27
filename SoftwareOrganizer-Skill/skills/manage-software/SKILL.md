@@ -39,8 +39,8 @@ python SKILL_CLI.py execute   # 执行决策
 ## 配置文件
 
 - 读取 `~/.software_organizer/software_organizer_config.json`（app 现有配置）
-- 环境变量 `SOFTWARE_ORGANIZER_CONFIG` 可覆盖路径
-- File Organizer 源码默认位于仓库根目录；也可用兼容环境变量 `SOFTWARE_ORGANIZER_APP_DIR` 指定
+- 环境变量 `SOFTWARE_ORGANIZER_CONFIG` 可指定主目录下的 JSON；其他位置须在本机信任文件中登记（见 Skill README）
+- File Organizer 源码默认位于仓库根目录；外置安装需同时配置可信 `app_root` 和 `SOFTWARE_ORGANIZER_APP_DIR`（见 Skill README）
 
 ## decisions.json 格式
 
