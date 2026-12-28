@@ -177,6 +177,48 @@ function formatFileMtime(timestamp) {
     return date.toLocaleDateString(locale, { year: '2-digit', month: '2-digit', day: '2-digit' });
 }
 
+const destinationAttributionFallback = {
+    rule: 'local_match',
+    ai_relation: 'ai_relation',
+    ai_enhanced: 'ai_path',
+    smart_rule: 'local_rule',
+    default: 'default'
+};
+
+const destinationAttributionLabels = {
+    ai_relation: 'AI 匹配已有',
+    ai_path: 'AI 推荐目录',
+    local_match: '本地匹配',
+    local_rule: '本地规则',
+    default: '默认目录',
+    manual: '手动选择'
+};
+
+const destinationAttributionReasons = {
+    ai_relation: 'AI 判断与已有软件为同一产品',
+    ai_path: 'AI 根据软件名称和现有目录推荐',
+    local_match: '已匹配到目标目录中的现有软件',
+    local_rule: '按名称、关键词或目录规则推荐',
+    default: '使用分类默认目录',
+    manual: '已手动选择目标目录'
+};
+
+function destinationAttribution(file, group = {}) {
+    let source = file.chosenTarget
+        ? 'manual'
+        : file.destination_source || destinationAttributionFallback[group.match_source] || 'default';
+    if (!destinationAttributionLabels[source]) source = 'default';
+    const modelReason = source === 'ai_relation' || source === 'ai_path'
+        ? String(file.destination_reason || '').trim()
+        : '';
+    return {
+        source,
+        label: destinationAttributionLabels[source],
+        reason: modelReason || destinationAttributionReasons[source],
+        fromAI: source === 'ai_relation' || source === 'ai_path'
+    };
+}
+
 function isAIProviderReady(provider, config = null) {
     const providerConfig = config || state.config[provider] || {};
 
@@ -1558,6 +1600,7 @@ function renderGroups() {
 
             const existingPathLabel = file.parent_dir || '/';
             const safeExistingPathLabel = escapeHtml(existingPathLabel);
+            const attribution = isSource ? destinationAttribution(file, group) : null;
             const targetCol = isSource ? `
                         <div class="file-col-target">
                             <select class="inline-target-select" 
@@ -1566,6 +1609,12 @@ function renderGroups() {
                                     data-path="${safeFilePath}">
                                 ${targetOptions}
                             </select>
+                            ${attribution ? `
+                                <div class="destination-attribution ${attribution.fromAI ? 'is-ai' : ''}" title="${escapeHtml(attribution.reason)}">
+                                    <span class="destination-origin">${escapeHtml(attribution.label)}</span>
+                                    <span class="destination-reason">${escapeHtml(attribution.reason)}</span>
+                                </div>
+                            ` : ''}
                         </div>
                     ` : `
                         <div class="file-col-target">
@@ -1594,7 +1643,6 @@ function renderGroups() {
                                     <span class="file-decision-hint" title="${escapeHtml(file.retention_reason || decisionHint)}">${safeDecisionHint}</span>
                                     ${!isSource ? `<button class="version-lock" aria-pressed="${!!file.locked}" aria-label="${lockTitle}" title="${lockTitle}" onclick="toggleVersionLock(${groupIndex},${fileIndex},this)"><i class="fa-solid ${file.locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>` : ''}
                                     ${advice?.keep_indices?.includes(fileIndex) ? '<span class="ai-note">AI 建议保留</span>' : ''}
-                                    ${isSource && !file.chosenTarget && group.match_source === 'ai_enhanced' ? '<span class="ai-note">AI 推荐目录</span>' : ''}
                                 </div>
                             </div>
                         </div>

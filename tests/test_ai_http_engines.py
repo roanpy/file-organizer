@@ -108,6 +108,10 @@ class AIHttpEnginesTest(unittest.TestCase):
                                      "reason": "delete all others"}]}
         result = ai_engines.validate_keep_advice(groups, data)["recommendations"]
         self.assertEqual(result, [{"group_index": 0, "keep_indices": [0, 1, 2, 3], "reason": ""}])
+        leaked = {"recommendations": [{"group_index": 0, "keep_indices": [0],
+                                       "reason": "contact alice@example.com"}]}
+        self.assertEqual(ai_engines.validate_keep_advice(
+            [{"files": [{}]}], leaked)["recommendations"][0]["reason"], "")
 
     def test_bad_ai_indices_are_not_used(self):
         for index, keep in [(-1, [0]), (True, [0]), (0, [True]), (0, [-1]),
@@ -139,6 +143,21 @@ class AIHttpEnginesTest(unittest.TestCase):
         self.assertEqual(captured["headers"], {})
         self.assertEqual(captured["payload"]["model"], "llama3")
         self.assertEqual(captured["payload"]["format"], "json")
+
+    def test_relation_prompt_requests_match_reason(self):
+        captured = {}
+
+        def fake_call(engine, config, prompt, json_mode=True):
+            captured["prompt"] = prompt
+            return {"groups": []}
+
+        ai_engines._call_ai_engine = fake_call
+        ai_engines.analyze_software_relation(
+            "omlx", {},
+            [{"name": "Tool", "filename": "Tool.dmg", "version": "1"}],
+            [{"name": "Tool", "filename": "Tool.dmg", "version": "2", "parent_dir": "Tools"}],
+        )
+        self.assertIn('"reason"', captured["prompt"])
 
     def test_batch_path_suggestions_do_not_send_absolute_paths(self):
         captured = {}

@@ -32,6 +32,7 @@ const context = {
 };
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('static/app.js', 'utf8'), context);
+const renderGroupsOriginal = context.renderGroups;
 
 const hostile = '"><img src=x onerror=alert(1)>';
 const select = { value: '', children: [], replaceChildren(...children) { this.children = children; } };
@@ -86,6 +87,20 @@ assert.deepEqual(labels([{version:'9'}, {version:'10'}]), ['旧版', '最新版'
 assert.deepEqual(labels([{version:'2'}, {version:'2.0'}]), ['同版本', '同版本']);
 assert.deepEqual(labels([{mtime:3}, {mtime:2}]), ['最近修改', '较早修改']);
 assert.deepEqual(labels([{version:'1'}, {mtime:2}]), ['需核对', '需核对']);
+const attribution = (file, group = {}) => JSON.parse(JSON.stringify(
+    context.destinationAttribution(file, group)));
+assert.deepEqual(attribution({destination_source:'ai_path', destination_reason:'视频处理工具'}),
+    {source:'ai_path', label:'AI 推荐目录', reason:'视频处理工具', fromAI:true});
+assert.deepEqual(attribution({destination_source:'ai_relation', destination_reason:'相同产品'}),
+    {source:'ai_relation', label:'AI 匹配已有', reason:'相同产品', fromAI:true});
+assert.equal(attribution({destination_source:'ai_path'}).reason,
+    'AI 根据软件名称和现有目录推荐');
+assert.equal(attribution({destination_source:'local_match'}).fromAI, false);
+assert.equal(attribution({destination_source:'local_match'}).label, '本地匹配');
+assert.equal(attribution({destination_source:'ai_path', chosenTarget:'/out'}).label, '手动选择');
+assert.equal(attribution({}, {match_source:'rule'}).source, 'local_match');
+assert.equal(attribution({}, {match_source:'ai_relation'}).source, 'ai_relation');
+assert.equal(attribution({destination_source:'unknown'}).source, 'default');
 
 const state = vm.runInContext('state', context);
 const group = {files: [
@@ -164,6 +179,37 @@ async function checkReview() {
     assert.equal(await context.saveRetentionRules(), false);
     assert.equal(state.retentionRules.global_keep_latest, 2);
     assert.deepEqual(alerts, ['error', 'error']);
+    const oldGet = document.getElementById;
+    const oldCategories = state.categories;
+    const oldDirectories = state.directories;
+    const oldMode = state.mode;
+    const oldGroups = state.analysisGroups;
+    const classes = { add() {}, remove() {} };
+    const list = { innerHTML: '', classList: classes, querySelectorAll() { return []; } };
+    document.getElementById = id => id === 'groups-list' ? list : { classList: classes };
+    state.categories = { mac: { name: 'Mac', target_dir: '/out' } };
+    state.directories = { mac: [] };
+    state.mode = 'analyze';
+    state.analysisGroups = [{
+        software_name: 'Demo', match_source: 'ai_enhanced', suggested_path: '/out/Video',
+        files: [{
+            location: 'source', path: '/in/demo.dmg', filename: 'demo.dmg', category: 'mac',
+            size: 1024, size_formatted: '1 KB', mtime: 1, version: '1.0',
+            recommended_path: '/out/Video', destination_source: 'ai_path',
+            destination_reason: '视频处理工具',
+        }],
+    }];
+    context.renderGroups = renderGroupsOriginal;
+    context.renderGroups();
+    assert.ok(list.innerHTML.includes('destination-attribution is-ai'));
+    assert.ok(list.innerHTML.includes('AI 推荐目录'));
+    assert.ok(list.innerHTML.includes('视频处理工具'));
+    assert.ok(list.innerHTML.includes('<option value="/out/Video" selected>'));
+    state.analysisGroups = oldGroups;
+    state.mode = oldMode;
+    state.directories = oldDirectories;
+    state.categories = oldCategories;
+    document.getElementById = oldGet;
 }
 checkReview().then(() => console.log('Frontend safety checks passed.'))
     .catch(error => { console.error(error); process.exitCode = 1; });

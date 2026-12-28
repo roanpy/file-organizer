@@ -45,6 +45,7 @@ from software_organizer.ai_engines import (
     group_software_by_name,
     test_deepseek_connection,
     test_gemini_connection,
+    sanitize_ai_reason,
 )
 from software_organizer.transfer import batch_move, batch_delete, file_revision
 from software_organizer.database import get_db
@@ -991,6 +992,8 @@ def analyze_software(request: AnalyzeRequest):
                 m["location"] = "target"
 
         s["matches"] = matches
+        s["destination_source"] = "local_match" if matches else "default"
+        s["destination_reason"] = ""
 
         # 2. 检查 Keep 状态
         # 优先使用 path (新版规则), 其次使用 name (兼容旧版)
@@ -1087,10 +1090,15 @@ def analyze_software(request: AnalyzeRequest):
                     target_software=target_software,
                 )
                 raw_ai_groups = result.get("groups", [])
+                if not isinstance(raw_ai_groups, list):
+                    raw_ai_groups = []
                 matched_source_paths = set()
                 ai_groups = []
+                relation_plans = []
 
                 for group in raw_ai_groups:
+                    if not isinstance(group, dict):
+                        continue
                     source_refs = group.get("source_files") or [
                         group.get("software_name", "")
                     ]
@@ -1121,20 +1129,47 @@ def analyze_software(request: AnalyzeRequest):
                         key=lambda item: _version_key(item.get("version")), reverse=True
                     )
                     suggested_path = _target_parent_abs(target_objs[0], categories)
+                    relation_plans.append((group, source_objs, target_objs,
+                                           suggested_path, sanitize_ai_reason(group.get("reason"))))
+
+                # Conflicting destinations for the same source fall back rather
+                # than letting one group overwrite the file-level attribution.
+                claimed_paths = {}
+                conflicting_paths = set()
+                for _, source_objs, _, suggested_path, _ in relation_plans:
                     for source in source_objs:
+                        path = source["path"]
+                        if path in claimed_paths and claimed_paths[path] != suggested_path:
+                            conflicting_paths.add(path)
+                        else:
+                            claimed_paths.setdefault(path, suggested_path)
+
+                # Apply only after the whole response is parsed, so a malformed
+                # later group cannot leave earlier sources with a partial AI path.
+                for group, source_objs, target_objs, suggested_path, relation_reason in relation_plans:
+                    accepted_sources = [
+                        source for source in source_objs
+                        if source["path"] not in conflicting_paths
+                        and source["path"] not in matched_source_paths
+                    ]
+                    if not accepted_sources:
+                        continue
+                    for source in accepted_sources:
                         _apply_category_from_path(source, suggested_path, categories)
                         source["recommended_path"] = suggested_path
+                        source["destination_source"] = "ai_relation"
+                        source["destination_reason"] = relation_reason
                         matched_source_paths.add(source["path"])
 
                     ai_groups.append(
                         {
                             "software_name": group.get("software_name")
-                            or source_objs[0].get("name", source_objs[0]["filename"]),
-                            "files": source_objs + target_objs,
+                            or accepted_sources[0].get("name", accepted_sources[0]["filename"]),
+                            "files": accepted_sources + target_objs,
                             "suggested_path": suggested_path,
-                            "source_files": [item["filename"] for item in source_objs],
+                            "source_files": [item["filename"] for item in accepted_sources],
                             "target_files": [item["filename"] for item in target_objs],
-                            "source_path": source_objs[0]["path"],
+                            "source_path": accepted_sources[0]["path"],
                             "match_source": "ai_relation",
                         }
                     )
@@ -1226,6 +1261,8 @@ def analyze_software(request: AnalyzeRequest):
                 best_dir = None
                 match_source = "default"
                 path_source = "default"
+                destination_source = "default"
+                destination_reason = ""
 
                 # 1. Use AI Suggestion if available
                 if s["path"] in ai_suggestions:
@@ -1238,9 +1275,9 @@ def analyze_software(request: AnalyzeRequest):
                     if best_dir:
                         match_source = "ai_enhanced"
                         path_source = "ai_vision"
-                        print(
-                            f"  [AI 推荐] {filename} -> {os.path.basename(best_dir)} ({sug.get('reason', '')})"
-                        )
+                        destination_source = "ai_path"
+                        destination_reason = sanitize_ai_reason(sug.get("reason"))
+                        print(f"  [AI 推荐] {filename} -> {os.path.basename(best_dir)}")
 
                 # 2. Fallback to Local Smart Rules
                 if not best_dir:
@@ -1252,6 +1289,7 @@ def analyze_software(request: AnalyzeRequest):
                     if best_dir:
                         match_source = "smart_rule"
                         path_source = "smart_brand"
+                        destination_source = "local_rule"
                     else:
                         # Try Category Keyword Match
                         best_dir = suggest_directory_by_category(
@@ -1260,10 +1298,13 @@ def analyze_software(request: AnalyzeRequest):
                         if best_dir:
                             match_source = "smart_rule"
                             path_source = "smart_category"
+                            destination_source = "local_rule"
 
                 if best_dir:
                     _apply_category_from_path(s, best_dir, categories)
                     s["recommended_path"] = best_dir
+                s["destination_source"] = destination_source
+                s["destination_reason"] = destination_reason
 
                 # Create a group for this file
                 ai_groups.append(

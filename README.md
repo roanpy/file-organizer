@@ -54,7 +54,7 @@ English is the primary project language. The UI selects Chinese for `zh-*` syste
 
 The public source release contains code, tests, documentation, and license notices only. It does not contain API keys, `.env` files, shell or agent configuration, real local hostnames or network addresses, logs, databases, model files, KV caches, downloaded packages, reference-only code, or local build artifacts. Generic loopback defaults used to bind the local service are not user-identifying data. See [SECURITY.md](SECURITY.md) and [RELEASING.md](RELEASING.md).
 
-AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; oMLX uses `/v1/models` and `/v1/chat/completions` without a key; Ollama uses its local HTTP API. AI suggestions are reviewable and failures fall back to local rules.
+AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; oMLX uses `/v1/models` and `/v1/chat/completions` without a key; Ollama uses its local HTTP API. Each inbox row shows its destination and whether it came from a local match, AI relation match, AI folder suggestion, local rule, default folder, or manual choice. AI reasons are sanitized and failures fall back to local rules.
 
 Open oMLX or Ollama settings to discover chat models. Choose a listed model and verify it before saving. Missing models fall back to local rules. Protected versions are added to AI keep suggestions locally.
 
