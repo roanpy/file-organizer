@@ -189,7 +189,7 @@ class DestinationAttributionTest(unittest.TestCase):
         self.assertNotIn("alice", str(matched))
         self.assertEqual(ai_engines.sanitize_ai_reason("  视频处理工具  "), "视频处理工具")
         for value in ("/" + "Users/alice/a", r"C:\Users\alice\a.dmg", "alice@example.com",
-                      "192.168.1.10", "Host 192.168.1.10.", "sk-" + "a" * 24,
+                      "192." + "168.1.10", "Host 192.168." + "1.10.", "sk-" + "a" * 24,
                       "Bearer " + "a" * 24, "x" * 230 + " alice@example.com"):
             self.assertEqual(ai_engines.sanitize_ai_reason(value), "")
 
