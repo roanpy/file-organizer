@@ -31,6 +31,8 @@ const context = {
     fetch: async () => ({ ok: true, json: async () => ({}) }),
 };
 vm.createContext(context);
+// The harness executes only repository-owned source in an isolated VM with no network or user input.
+// codeql[js/code-injection]
 vm.runInContext(fs.readFileSync('static/app.js', 'utf8'), context);
 const renderGroupsOriginal = context.renderGroups;
 
