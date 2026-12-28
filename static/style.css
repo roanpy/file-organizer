@@ -6394,6 +6394,34 @@ label {
     outline: none;
 }
 
+.destination-attribution {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-top: 4px;
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.destination-origin {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    font-weight: 650;
+}
+
+.destination-attribution.is-ai .destination-origin {
+    color: var(--accent-color);
+}
+
+.destination-reason {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 @media (max-width: 1180px) {
     .group-files .file-row {
         grid-template-columns: 40px minmax(200px, 1fr) 78px 72px 92px minmax(150px, 0.8fr);

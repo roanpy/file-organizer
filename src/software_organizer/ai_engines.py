@@ -27,6 +27,27 @@ DEFAULT_DEEPSEEK_MODELS = [
     "deepseek-reasoner",
 ]
 
+_SENSITIVE_REASON_PATTERNS = (
+    re.compile(r"(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|"
+               r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?:/(?:Users|home|Volumes)/|[A-Za-z]:\\Users\\)", re.IGNORECASE),
+    re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|"
+               r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?!\d|\.\d)"),
+)
+
+
+def sanitize_ai_reason(value: Any, limit: int = 240) -> str:
+    """Return a short display reason; discard echoed paths, contacts or credentials."""
+    if not isinstance(value, str):
+        return ""
+    full_text = " ".join(value.split())
+    if not full_text or any(pattern.search(full_text) for pattern in _SENSITIVE_REASON_PATTERNS):
+        return ""
+    return full_text[:limit]
+
 # Retry Library
 try:
     from tenacity import (
@@ -709,7 +730,8 @@ def analyze_software_relation(
             "software_name": "Software/Series Name",
             "source_files": ["Source Filename 1"],
             "target_files": ["Matched Target Filename"],
-            "latest_version": "Latest Version Filename"
+            "latest_version": "Latest Version Filename",
+            "reason": "Short reason for the match in Chinese"
         }}
     ],
     "unmatched": ["Unmatched Source Filenames"]
@@ -1215,11 +1237,11 @@ def validate_keep_advice(groups, result):
             continue
         protected = {i for i, f in enumerate(files) if f.get("retention_protected")
                      or f.get("locked") or f.get("manual_keep") is True}
-        reason = row.get("reason")
+        reason = sanitize_ai_reason(row.get("reason"), limit=500)
         valid.append({
             "group_index": index,
             "keep_indices": sorted(set(indices) | protected),
-            "reason": reason[:500] if isinstance(reason, str) and not protected else "",
+            "reason": reason if not protected else "",
         })
         seen.add(index)
     return {"recommendations": valid}
@@ -1407,12 +1429,11 @@ def batch_analyze_path_suggestions(
             if item_id in accepted and accepted[item_id]["suggested_path"] != path:
                 conflicts.add(item_id)
                 continue
-            reason = suggestion.get("reason")
             accepted[item_id] = {
                 "filename": item["filename"],
                 "source_path": item.get("path", ""),
                 "suggested_path": path,
-                "reason": reason[:500] if isinstance(reason, str) else "",
+                "reason": sanitize_ai_reason(suggestion.get("reason"), limit=500),
             }
         return {"suggestions": [v for k, v in accepted.items() if k not in conflicts]}
     except Exception:

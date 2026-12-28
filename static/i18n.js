@@ -1,6 +1,17 @@
 /* Lightweight local UI language adaptation. No network translation is used. */
 (function () {
     const translations = {
+        'AI 匹配已有': 'AI matched existing',
+        '本地匹配': 'Local match',
+        '本地规则': 'Local rule',
+        '默认目录': 'Default folder',
+        '手动选择': 'Manual choice',
+        'AI 判断与已有软件为同一产品': 'AI identified the same product in the library',
+        'AI 根据软件名称和现有目录推荐': 'AI suggested a folder from the file name and existing folders',
+        '已匹配到目标目录中的现有软件': 'Matched an existing file in a target folder',
+        '按名称、关键词或目录规则推荐': 'Suggested by name, keyword or folder rules',
+        '使用分类默认目录': 'Using the category default folder',
+        '已手动选择目标目录': 'Target folder chosen manually',
         '清理前请为每个分组至少勾选一个保留版本': 'Select at least one version to keep in each group before cleanup.',
         '目标已更新，源文件已变化并保留，请重新扫描': 'Target updated. The changed source was kept. Scan again.',
         '无法读取保护规则，请检查锁定和清理策略文件': 'Cannot read protection rules. Check the lock and retention files.',
