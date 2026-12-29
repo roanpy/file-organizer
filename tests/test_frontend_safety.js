@@ -56,21 +56,9 @@ context.replaceSelectOptions(select, [hostile]);
 assert.equal(select.children[0].value, hostile);
 assert.equal(select.children[0].textContent, hostile);
 
-const classes = new Set(['file-row', 'target', 'delete-candidate']);
-const hint = { textContent: '将替换/删除', title: '' };
-const row = {
-    dataset: { path: '' },
-    classList: {
-        contains(value) { return classes.has(value); },
-        toggle(value, enabled) { enabled ? classes.add(value) : classes.delete(value); },
-    },
-    querySelector(selector) {
-        if (selector === 'input[type="checkbox"]') return checkbox;
-        if (selector === '.file-decision-hint') return hint;
-        return null;
-    },
-};
-const checkbox = { checked: false, closest() { return row; } };
+let focused = false;
+const checkbox = { focus() { focused = true; } };
+const row = {dataset:{}, querySelector() { return checkbox; }};
 const specialPath = '/tmp/Tool "]\\.dmg';
 row.dataset.path = specialPath;
 const card = {
@@ -87,10 +75,14 @@ document.querySelector = selector => {
     return card;
 };
 assert.equal(context.findFileCheckbox(3, specialPath), checkbox);
-context.syncFileSelectionUI(3, specialPath, true);
-assert.equal(checkbox.checked, true);
-assert.equal(classes.has('delete-candidate'), false);
-assert.equal(hint.textContent, '保留');
+document.activeElement = {
+    dataset: {path:specialPath}, closest: () => ({dataset:{group:'3'}}), matches: () => true
+};
+context.renderGroups = () => {};
+context.renderSelection();
+assert.equal(focused, true);
+context.renderGroups = renderGroupsOriginal;
+delete document.activeElement;
 
 const notification = { children: [], replaceChildren(...children) { this.children = children; } };
 context.setIconText(notification, 'fa-info-circle', hostile);
