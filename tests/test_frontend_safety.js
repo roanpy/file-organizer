@@ -36,6 +36,20 @@ vm.createContext(context);
 vm.runInContext(fs.readFileSync('static/app.js', 'utf8'), context);
 const renderGroupsOriginal = context.renderGroups;
 
+const target = {location:'target'};
+for (const [file, checked, conflict, skip, hintText, deletable] of [
+    [target, false, false, false, '待清理', true],
+    [target, false, true, false, '同名待确认', false],
+    [target, false, false, true, '跳过', false],
+    [{...target, locked:true}, false, true, false, '已锁定', false],
+    [{...target, retention_protected:true}, false, false, false, '策略保护', false],
+    [{location:'source'}, false, false, false, '跳过', false]
+]) {
+    const decision = context.fileDecision(file, checked, conflict, skip);
+    assert.equal(decision.decisionHint, hintText);
+    assert.equal(decision.isDeleteCandidate, deletable);
+}
+
 const hostile = '"><img src=x onerror=alert(1)>';
 const select = { value: '', children: [], replaceChildren(...children) { this.children = children; } };
 context.replaceSelectOptions(select, [hostile]);
@@ -213,5 +227,38 @@ async function checkReview() {
     state.categories = oldCategories;
     document.getElementById = oldGet;
 }
-checkReview().then(() => console.log('Frontend safety checks passed.'))
+async function checkListRecovery() {
+    const panels = new Map();
+    document.getElementById = id => {
+        if (!panels.has(id)) {
+            const flags = new Set();
+            panels.set(id, {innerHTML:id, classList:{
+                contains: name => flags.has(name),
+                add: name => flags.add(name),
+                remove: name => flags.delete(name),
+                toggle: (name, on) => on ? flags.add(name) : flags.delete(name)
+            }});
+        }
+        return panels.get(id);
+    };
+    context.updateModeIndicator = () => {};
+    const notices = [];
+    context.showNotification = text => notices.push(text);
+    let calls = 0;
+    context.apiCall = async () => { calls++; throw new Error('offline'); };
+    const before = state.analysisGroups;
+    const pending = context.deduplicateFiles();
+    await context.runListRequest(null, '', async () => { calls++; });
+    await pending;
+    assert.equal(calls, 1);
+    assert.equal(state.analysisGroups, before);
+    assert.equal(state.isAnalyzing, false);
+    assert.equal(panels.get('dedupe-btn').innerHTML, 'dedupe-btn');
+    assert.equal(panels.get('groups-list').classList.contains('hidden'), false);
+    assert.equal(panels.get('loading-state').classList.contains('hidden'), true);
+    assert.match(notices[0], /offline/);
+    await context.runListRequest(null, '', async () => { calls++; });
+    assert.equal(calls, 2);
+}
+checkReview().then(checkListRecovery).then(() => console.log('Frontend safety checks passed.'))
     .catch(error => { console.error(error); process.exitCode = 1; });
