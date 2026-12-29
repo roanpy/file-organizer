@@ -22,10 +22,10 @@
     --bg-row-selected: #1e2f46;
     --bg-row-selected-hover: #233752;
     --bg-row-dimmed: #1c1d21;
-    --bg-row-delete: #261e20;
-    --bg-row-delete-hover: #2d2225;
-    --bg-row-conflict: #2a241a;
-    --bg-row-conflict-hover: #322b1e;
+    --bg-row-delete: #2e1e22;
+    --bg-row-delete-hover: #382329;
+    --bg-row-conflict: #372b18;
+    --bg-row-conflict-hover: #43331c;
     --bg-row-protected: #202a37;
     --bg-row-protected-hover: #263343;
     --bg-input: #1b1c20;
@@ -43,7 +43,7 @@
     --text-primary: #edeff3;
     --text-secondary: #b8bdc7;
     --text-muted: #8c929e;
-    --text-dimmed: #808692;
+    --text-dimmed: #9b9fad;
     --text-on-accent: #ffffff;
 
     /* Semantic Accents */
@@ -129,10 +129,10 @@
         --bg-row-selected: #e6f0fd;
         --bg-row-selected-hover: #d8e7fb;
         --bg-row-dimmed: #f1f2f5;
-        --bg-row-delete: #fcf3f3;
-        --bg-row-delete-hover: #f7e9e9;
-        --bg-row-conflict: #fdf6e8;
-        --bg-row-conflict-hover: #f9edd4;
+        --bg-row-delete: #ffeded;
+        --bg-row-delete-hover: #ffe3e3;
+        --bg-row-conflict: #fff2d5;
+        --bg-row-conflict-hover: #ffe9ba;
         --bg-row-protected: #edf3fb;
         --bg-row-protected-hover: #e2ecf8;
         --bg-input: #ffffff;
@@ -148,7 +148,7 @@
         --text-primary: #181c22;
         --text-secondary: #414956;
         --text-muted: #5d6675;
-        --text-dimmed: #6b7482;
+        --text-dimmed: #59616f;
         --text-on-accent: #ffffff;
 
         --accent: #1a66d6;
@@ -1044,17 +1044,16 @@ main.glass-panel {
 }
 
 /* Row States: Selection, Skipped, Delete, Conflict, Protected */
-.group-files .file-row:has(.file-col-check input:checked) {
+.group-files .file-row:where(:has(.file-col-check input:checked)) {
     background: var(--bg-row-selected);
 }
 
-.group-files .file-row:has(.file-col-check input:checked):hover {
+.group-files .file-row:where(:has(.file-col-check input:checked)):hover {
     background: var(--bg-row-selected-hover);
 }
 
 .group-files .file-row.skipped-source,
-.group-files .file-row.skipped-target,
-.group-files .file-row.overwrite-review:not(:has(input:checked)) {
+.group-files .file-row.skipped-target {
     background: var(--bg-row-dimmed);
 }
 
@@ -1274,9 +1273,9 @@ main.glass-panel {
 }
 
 .version-lock[aria-pressed="true"] {
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
-    color: var(--accent-text);
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
+    color: var(--text-on-accent);
 }
 
 .file-col-location {
