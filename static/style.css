@@ -217,7 +217,8 @@ body {
     min-width: 0;
 }
 
-.hidden {
+.hidden,
+[hidden] {
     display: none !important;
 }
 
