@@ -137,22 +137,15 @@ function findFileCheckbox(groupIndex, path) {
     return row?.querySelector('input[type="checkbox"]') || null;
 }
 
-function syncFileSelectionUI(groupIndex, path, checked) {
-    const checkbox = findFileCheckbox(groupIndex, path);
-    if (!checkbox) return;
-    checkbox.checked = checked;
-
-    const row = checkbox.closest('.file-row');
-    if (!row || row.classList.contains('retention-protected')) return;
-    const meta = fileDecision({location: row.classList.contains('target') ? 'target' : 'source'},
-        checked, row.classList.contains('overwrite-review'), row.classList.contains('skipped-target'));
-    row.classList.toggle('delete-candidate', meta.isDeleteCandidate);
-    row.classList.toggle('skipped-source', meta.isSource && !checked);
-    const hint = row.querySelector('.file-decision-hint');
-    if (hint) {
-        const label = meta.decisionHint;
-        hint.textContent = hint.title = window.FileOrganizerI18n?.translate(label) || label;
-    }
+function renderSelection() {
+    const active = document.activeElement;
+    const group = active?.closest?.('.group-card')?.dataset.group;
+    const path = active?.dataset?.path;
+    renderGroups();
+    if (group === undefined || !active.matches('input[type="checkbox"]')) return;
+    const replacement = path ? findFileCheckbox(group, path)
+        : document.querySelector(`.group-card[data-group="${group}"] .group-checkbox`);
+    replacement?.focus({ preventScroll: true });
 }
 
 function versionLabels(files) {
@@ -250,25 +243,21 @@ function isAIProviderReady(provider, config = null) {
 // 配置管理
 // ==============================================================================
 
+function selectEngine(value) {
+    const items = document.querySelectorAll('#engine-dropdown-menu .dropdown-item');
+    const item = Array.from(items).find(option => option.dataset.value === value);
+    state.currentEngine = value;
+    document.getElementById('current-engine-label').textContent = item?.textContent.trim() || value;
+    document.getElementById('engine-select').value = value;
+}
+
 async function loadConfig() {
     try {
         state.config = await apiCall('/config');
         state.categories = state.config.categories || {};
 
         // 恢复保存的引擎设置
-        if (state.config.current_engine) {
-            state.currentEngine = state.config.current_engine;
-            const engineLabels = {
-                'gemini': 'Gemini',
-                'deepseek': 'DeepSeek',
-                'omlx': 'oMLX', 'ollama': 'Ollama'
-            };
-            const labelText = engineLabels[state.currentEngine] || state.currentEngine;
-            const labelEl = document.getElementById('current-engine-label');
-            const selectEl = document.getElementById('engine-select');
-            if (labelEl) labelEl.textContent = labelText;
-            if (selectEl) selectEl.value = state.currentEngine;
-        }
+        if (state.config.current_engine) selectEngine(state.config.current_engine);
 
         updateConfigUI();
         renderCategorySettings();
@@ -1452,23 +1441,24 @@ function renderFileRow(file, group, groupIndex, fileIndex, ctx) {
 
     return `
         <div class="${meta.rowClass}" data-path="${safeFilePath}" data-default-target="${safeDefaultTargetPath}">
-            <div class="file-col-check">
+            <label class="file-col-check">
                 <input type="checkbox"
+                       aria-labelledby="file-name-${groupIndex}-${fileIndex} file-action-${groupIndex}-${fileIndex}"
                        ${meta.isSelected ? 'checked' : ''}
                        ${meta.isProtected ? 'disabled' : ''}
                        title="${meta.isProtected ? escapeHtml(file.retention_reason || '此文件受保留策略保护') : ''}"
                        data-path="${safeFilePath}"
                        data-group="${groupIndex}"
                        onchange="toggleFileKeep(this.dataset.path, this.checked, parseInt(this.dataset.group))">
-            </div>
+            </label>
             <div class="file-col-name">
                 <i class="fa-solid ${meta.isSource ? 'fa-arrow-right-to-bracket' : 'fa-folder-tree'}"></i>
                 <div class="file-name-stack">
-                    <span class="filename" title="${safeFilename}">${safeFilename}</span>
+                    <span id="file-name-${groupIndex}-${fileIndex}" class="filename" title="${safeFilename}">${safeFilename}</span>
                     <div class="file-badges">
                         <span class="category-tag ${categoryClass}">${safeCategoryName}</span>
                         ${versionLabel ? `<span class="version-state ${versionLabel === '最新版' || versionLabel === '最近修改' ? 'newest' : ''}">${versionLabel}</span>` : ''}
-                        <span class="file-decision-hint" title="${escapeHtml(file.retention_reason || meta.decisionHint)}">${safeDecisionHint}</span>
+                        <span id="file-action-${groupIndex}-${fileIndex}" class="file-decision-hint" title="${escapeHtml(file.retention_reason || meta.decisionHint)}">${safeDecisionHint}</span>
                         ${policyIcon}
                         ${protectionControl}
                         ${ctx.advice?.keep_indices?.includes(fileIndex) ? '<span class="ai-note">AI 建议保留</span>' : ''}
@@ -1592,9 +1582,8 @@ function toggleFileKeep(path, checked, groupIndex) {
         const key = `${index}|${path}`;
         if (checked) state.selectedToKeep.add(key);
         else state.selectedToKeep.delete(key);
-        syncFileSelectionUI(index, path, checked);
     });
-    renderGroups();
+    renderSelection();
 }
 
 async function toggleVersionLock(index, position, button) {
@@ -1650,9 +1639,8 @@ function toggleGroupAll(groupIndex, checked) {
         } else {
             state.selectedToKeep.delete(key);
         }
-        syncFileSelectionUI(groupIndex, file.path, checked);
     });
-    renderGroups();
+    renderSelection();
 }
 
 function getGroupPolicyName(groupIndex) {
@@ -2682,21 +2670,11 @@ function bindEvents() {
     });
 
     // AI 引擎选择
-    const engineLabels = {
-        'gemini': 'Gemini',
-        'deepseek': 'DeepSeek',
-        'omlx': 'oMLX', 'ollama': 'Ollama'
-    };
 
     document.querySelectorAll('#engine-dropdown-menu .dropdown-item').forEach(item => {
         item.addEventListener('click', () => {
             const value = item.dataset.value;
-            state.currentEngine = value;
-
-            // 使用映射表获取正确的显示名称
-            const labelText = engineLabels[value] || value;
-            document.getElementById('current-engine-label').textContent = labelText;
-            document.getElementById('engine-select').value = value;
+            selectEngine(value);
             document.getElementById('engine-dropdown-menu').classList.remove('show');
 
             // 同步更新按钮旁的状态指示灯
