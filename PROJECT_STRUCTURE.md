@@ -15,7 +15,7 @@
 | `requirements.lock` | 配置 | CI 与正式打包使用的跨平台哈希锁文件 |
 | `requirements-dev.txt` | 配置 | CI/开发检查工具 |
 | `SoftwareOrganizer-Skill/` | 目录 | **[新增]** 独立的 AI Agent Skill 模块，兼容 Claude Code/OpenClaw。 |
-| `docs/` | 目录 | 批量处理、维护过程、打包核验等说明文档 |
+| `docs/` | 目录 | 批量处理说明与界面截图 |
 | `.github/workflows/` | 目录 | GitHub Actions：提交检查与多平台构建 |
 | `.github/ISSUE_TEMPLATE/` | 目录 | Bug/功能请求表单和安全报告入口 |
 | `.github/PULL_REQUEST_TEMPLATE.md` | 文档 | Pull Request 检查清单 |
@@ -94,11 +94,6 @@
 |------|------|
 | `batch_processing_logic.md` | 入库整理、清理计划、保留策略处理逻辑 |
 | `images/` | 中英文界面预览截图（合成演示数据） |
-| `maintenance_log_2026_05_20.md` | 清理计划、安全加固、依赖打包与发布核验过程 |
-| `maintenance_log_2026_05_21.md` | 流程精细化优化、依赖核查与验证记录 |
-| `maintenance_log_2026_07_16.md` | 全面审查、文件安全、分组保护与发布核验记录 |
-| `maintenance_log_2026_08_09_open_source.md` | 开源整理、隐私边界、授权和公开发布门槛 |
-| `optimization_and_refactor_2026_01_12.md` | 早期性能优化与重构记录 |
 
 ## 不进入公开仓库的内容
 
