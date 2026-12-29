@@ -183,10 +183,9 @@ Gemini、DeepSeek、oMLX 和 Ollama 均通过 HTTP API 调用，打包版不需�
 ## 📚 维护文档
 
 - [批量处理逻辑说明](docs/batch_processing_logic.md)
-- [2026-05-20 清理计划、安全加固与打包核验记录](docs/maintenance_log_2026_05_20.md)
-- [2026-05-21 流程优化与依赖核查记录](docs/maintenance_log_2026_05_21.md)
-- [2026-07-16 全面审查、安全优化与发布记录](docs/maintenance_log_2026_07_16.md)
-- [性能优化与重构总结](docs/optimization_and_refactor_2026_01_12.md)
+- [项目结构](PROJECT_STRUCTURE.md) · [贡献指南](CONTRIBUTING.md)
+- [安全政策](SECURITY.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
+- [发布指南](RELEASING.md) · [版本变更](CHANGELOG.md)
 
 ## 📁 项目结构
 
@@ -206,7 +205,7 @@ file-organizer/
 │   ├── i18n.js                # 系统语言适配
 │   └── style.css              # 样式表
 ├── tests/                     # 单元和安全测试
-└── docs/                      # 流程与维护记录
+└── docs/                      # 批量处理说明与界面截图
 ```
 
 ## 🔧 开发说明

@@ -122,7 +122,8 @@ Windows uses `scripts/build_windows.bat` and its platform-specific PyInstaller s
 - [AI agent skill](SoftwareOrganizer-Skill/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
-- [Maintenance and open-source preparation log](docs/maintenance_log_2026_08_09_open_source.md)
+- [Release guide](RELEASING.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
 - [Changelog](CHANGELOG.md)
 
 ## License
