@@ -2,12 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+- Compare versions or modification times, lock library files by path, and review actual conflicts before choosing overwrite or skip. AI cleanup advice no longer changes selections.
+- Inbox rows now show their destination source and a short reason for AI matches or folder recommendations. Local exact matches keep their deterministic destination without an unnecessary model call.
+
 ### Fixed
 - AI relation results are now constrained to the same product boundary, preventing separate products from one vendor or suite from becoming replacement or cleanup candidates.
 - Path-specific keep decisions now override legacy name-wide rules, and new per-file choices no longer create rules that affect every version with the same product name.
 - The desktop window now keeps a tested `900 x 600` minimum size so toolbar and modal controls remain reachable.
 
 ### Security
+- AI reasons are checked before display for credentials, email addresses, host-specific paths and private network addresses, and raw model reasons are no longer written to transfer logs.
 - Local configuration responses now use a fixed credential mask and recursively remove token and private-key fields without exposing any stored credential characters.
 - The macOS build script now explicitly requires signing and notarization before public distribution.
 

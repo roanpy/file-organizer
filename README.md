@@ -46,7 +46,7 @@ English is the primary project language. The UI selects Chinese for `zh-*` syste
 ## System Characteristics
 
 - Local-first and source-first: the core workflow runs on the user's machine with a small Python dependency set and an embedded framework-free frontend.
-- AI is an optional decision aid, not a required service. Gemini, DeepSeek, and Ollama use HTTP calls; no AI SDK is required for the core application.
+- AI is an optional decision aid, not a required service. Gemini, DeepSeek, oMLX, and Ollama use HTTP calls; no AI SDK is required for the core application.
 - Destructive actions are reviewable and bounded by configured roots. Same-name overwrite requires an explicit confirmation choice, and transfer failures prevent unsafe cleanup.
 - The interface follows the operating system language: Chinese for `zh-*` locales and English for other locales. On macOS desktop builds, the native ordered language preference is read before Qt, environment variables, or the browser locale, so `zh-Hans-US` still wins when the process runs under `C.UTF-8`. Translation is local and has no CDN or telemetry dependency.
 
@@ -54,13 +54,16 @@ English is the primary project language. The UI selects Chinese for `zh-*` syste
 
 The public source release contains code, tests, documentation, and license notices only. It does not contain API keys, `.env` files, shell or agent configuration, real local hostnames or network addresses, logs, databases, model files, KV caches, downloaded packages, reference-only code, or local build artifacts. Generic loopback defaults used to bind the local service are not user-identifying data. See [SECURITY.md](SECURITY.md) and [RELEASING.md](RELEASING.md).
 
-AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; Ollama uses its local HTTP API. AI suggestions are reviewable and failures fall back to local rules.
+AI is optional. Scanning, matching, cleanup planning, transfer, and deletion work with local rules alone. Gemini and DeepSeek use built-in HTTP calls; oMLX uses `/v1/models` and `/v1/chat/completions` without a key; Ollama uses its local HTTP API. Each inbox row shows its destination and whether it came from a local match, AI relation match, AI folder suggestion, local rule, default folder, or manual choice. AI reasons are sanitized and failures fall back to local rules.
+
+Open oMLX or Ollama settings to discover chat models. Choose a listed model and verify it before saving. Missing models fall back to local rules. Protected versions are added to AI keep suggestions locally.
 
 ## Scope and Safety
 
 File Organizer is a local file-management tool, not a cloud storage service or a background synchronizer. It does not upload files by default. When an AI provider is enabled, the provider may receive file names and non-absolute folder labels needed for suggestions; full local filesystem paths are resolved locally and are not sent in batch path prompts.
 
 Transfers and cleanup require user confirmation. Same-name targets are not overwritten unless the confirmation dialog explicitly enables overwrite. File operations are restricted to configured source and target roots.
+Lock a library version to protect its path from both cleanup and overwrite. Checkboxes apply to the current batch only. AI suggestions do not change your selections.
 
 ## Development Assistance
 
@@ -119,7 +122,8 @@ Windows uses `scripts/build_windows.bat` and its platform-specific PyInstaller s
 - [AI agent skill](SoftwareOrganizer-Skill/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
-- [Maintenance and open-source preparation log](docs/maintenance_log_2026_08_09_open_source.md)
+- [Release guide](RELEASING.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
 - [Changelog](CHANGELOG.md)
 
 ## License

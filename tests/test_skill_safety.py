@@ -14,6 +14,39 @@ spec.loader.exec_module(skill_api_client)
 
 
 class SkillSafetyTest(unittest.TestCase):
+    def test_application_override_requires_independent_approval(self):
+        import config_manager as manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "src/software_organizer").mkdir(parents=True)
+            (Path(tmp) / "src/server.py").touch()
+            with patch.dict(os.environ, {"SOFTWARE_ORGANIZER_APP_DIR": tmp}):
+                with patch.object(manager, "_trusted_paths", return_value={}):
+                    with self.assertRaises(ValueError):
+                        manager.get_software_organizer_root()
+                with patch.object(manager, "_trusted_paths", return_value={"app_root": tmp}):
+                    self.assertEqual(manager.get_software_organizer_root(), Path(tmp))
+
+    def test_config_override_rejects_symlink_escape(self):
+        import config_manager as manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            config = home / "settings.json"
+            config.write_text("{}")
+            with (
+                patch.object(Path, "home", return_value=home),
+                patch.dict(os.environ, {manager.ENV_VAR: str(config)}),
+                patch.object(manager, "_trusted_paths", return_value={}),
+            ):
+                self.assertEqual(manager.find_config_path(), config.resolve())
+                other = Path(tmp) / "other.json"
+                config.rename(other)
+                config.symlink_to(other)
+                with self.assertRaises(ValueError):
+                    manager.find_config_path()
+
     def test_port_scan_includes_last_port(self):
         with patch.object(
             skill_api_client, "_port_in_use", side_effect=lambda port: port < 18050

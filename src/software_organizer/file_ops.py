@@ -13,6 +13,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional
 
+from .transfer import revision_from_stat
 from .config import (
     load_config,
     get_categories,
@@ -260,12 +261,9 @@ def scan_software(source_dir: Optional[str] = None) -> List[Dict[str, Any]]:
                 name_info = parse_software_name(filename)
 
                 try:
-                    stat = os.stat(file_path)
-                    size = stat.st_size
-                    mtime = stat.st_mtime
+                    stat = os.stat(file_path, follow_symlinks=False)
                 except OSError:
-                    size = 0
-                    mtime = 0
+                    stat = None
 
                 software_list.append(
                     {
@@ -274,8 +272,9 @@ def scan_software(source_dir: Optional[str] = None) -> List[Dict[str, Any]]:
                         "rel_path": rel_path,
                         "category": category,  # New field: Category ID
                         "extension": ext,
-                        "size": size,
-                        "mtime": mtime,
+                        "size": stat.st_size if stat else 0,
+                        "mtime": stat.st_mtime if stat else 0,
+                        "revision": revision_from_stat(stat) if stat else "unavailable",
                         "name": name_info["name"],
                         "version": name_info["version"],
                         "build": name_info["build"],
@@ -432,12 +431,9 @@ def scan_target_software(category_id: str = None) -> List[Dict[str, Any]]:
                     name_info = parse_software_name(filename)
 
                     try:
-                        stat = os.stat(file_path)
-                        size = stat.st_size
-                        mtime = stat.st_mtime
+                        stat = os.stat(file_path, follow_symlinks=False)
                     except OSError:
-                        size = 0
-                        mtime = 0
+                        stat = None
 
                     software_list.append(
                         {
@@ -450,8 +446,9 @@ def scan_target_software(category_id: str = None) -> List[Dict[str, Any]]:
                             "version": name_info["version"],
                             "build": name_info["build"],
                             "extension": ext,
-                            "size": size,
-                            "mtime": mtime,
+                            "size": stat.st_size if stat else 0,
+                            "mtime": stat.st_mtime if stat else 0,
+                            "revision": revision_from_stat(stat) if stat else "unavailable",
                         }
                     )
 

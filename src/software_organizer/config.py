@@ -111,6 +111,7 @@ def get_default_config() -> Dict[str, Any]:
         "gemini": {},
         "deepseek": {},
         "ollama": {},
+        "omlx": {},
         "custom_providers": {},
         "ai_config": get_default_ai_config(),
         "current_engine": "gemini",

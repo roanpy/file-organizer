@@ -33,7 +33,7 @@ English first: [README.md](README.md)
 ## ✨ 核心功能
 
 - **智能扫描**：递归扫描源目录，默认识别常用文档、Mac、iOS、Windows 和压缩包格式
-- **AI 分析**：可选调用 Gemini/DeepSeek/Ollama 辅助识别同款文件/软件的不同版本
+- **AI 分析**：可选调用 Gemini/DeepSeek/oMLX/Ollama 辅助识别同款文件/软件的不同版本
 - **性能优化**：先使用本地规则预筛选与路径推荐，减少不必要的 API 调用
 - **版本管理**：智能分组展示，自动勾选最新版本
 - **清理计划**：无需源文件，直接扫描目标目录查重，生成可确认的旧版本清理计划
@@ -56,8 +56,9 @@ English first: [README.md](README.md)
 ## 系统特点
 
 - **本地优先、源码优先**：核心流程在本机运行，Python 依赖精简，前端不依赖框架和外部 CDN。
-- **AI 只是辅助**：Gemini、DeepSeek、Ollama 使用 HTTP 调用，核心功能不需要安装或打包 AI SDK。
+- **AI 只是辅助**：Gemini、DeepSeek、oMLX、Ollama 使用 HTTP 调用，核心功能不需要安装或打包 AI SDK。
 - **操作可审核**：转移和删除受配置目录边界约束；覆盖同名文件必须在确认弹窗中显式选择；转移失败会阻止不安全的旧版清理。
+- **版本锁定**：点击目标文件旁的锁，按路径防止清理和同名覆盖。勾选仅对本批次生效，AI 建议不会替你改选。
 - **自动适配语言**：`zh-*` 系统显示中文，其他系统显示英文；macOS 桌面版优先读取系统首选语言，再使用 Qt、环境变量和浏览器语言兜底，因此即使进程环境是 `C.UTF-8`，`zh-Hans-US` 仍会显示中文。翻译在本地完成，不上传界面内容，也不依赖在线翻译服务。
 
 ## 开发协作
@@ -73,7 +74,7 @@ English first: [README.md](README.md)
 - **后端**: Python + FastAPI
 - **前端**: 原生 HTML/CSS/JavaScript
 - **数据库**: SQLite
-- **AI 引擎**: Gemini / DeepSeek / Ollama（可选，不安装也不影响扫描、匹配、转移）
+- **AI 引擎**: Gemini / DeepSeek / oMLX / Ollama（可选，不安装也不影响扫描、匹配、转移）
 
 ## 📦 快速开始
 
@@ -86,7 +87,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-核心功能不依赖 AI SDK。Gemini、DeepSeek 和 Ollama 都使用内置 HTTP 调用；Gemini/DeepSeek 只需要配置 API Key，Ollama 只需要本地服务地址和模型名。只有自定义 LiteLLM Provider 需要按需安装可选依赖：
+核心功能不依赖 AI SDK。Gemini、DeepSeek、oMLX 和 Ollama 都使用内置 HTTP 调用；Gemini/DeepSeek 只需要配置 API Key，oMLX（无需密钥的服务）和 Ollama 只需要本地服务地址和模型名。只有自定义 LiteLLM Provider 需要按需安装可选依赖：
 
 ```bash
 pip install litellm tenacity
@@ -111,7 +112,8 @@ pip install litellm tenacity
 1. 在设置中配置源目录和各分类目标目录。
 2. 点击“文件入库扫描”，系统会先用本地规则匹配已有文件分组和推荐路径。
 3. AI 默认关闭；开启后只作为增强层，用于补充目录建议、同款文件识别和未命中时的推荐判断。
-4. 审核分组后点击“批量入库整理”，源目录中勾选的文件会被转移到目标目录。
+4. 每个源文件会显示归属目录与判定来源（本地匹配、AI 匹配已有、AI 推荐目录、本地规则、默认目录）；AI 判断附简短理由，理由中的个人路径、联系方式和凭据会被隐藏。
+5. 审核分组后点击“批量入库整理”，源目录中勾选的文件会被转移到目标目录。
 
 ### 生成清理计划
 
@@ -147,9 +149,11 @@ AI 是辅助增强，不开启也可以正常扫描、匹配、查重、转移�
 
 - Google Gemini
 - DeepSeek
-- Ollama（本地）
+- oMLX / Ollama（本地）
 
-Gemini、DeepSeek 和 Ollama 均通过 HTTP API 调用，打包版不需要额外携带对应 Python SDK。自定义 LiteLLM Provider 属于可选扩展，默认打包版不包含。
+打开 oMLX 或 Ollama 配置会自动检测对话模型。请选择可用模型，验证后再保存。模型缺失时使用本地规则；AI 遗漏的受保护版本由本地补回。
+
+Gemini、DeepSeek、oMLX 和 Ollama 均通过 HTTP API 调用，打包版不需要额外携带对应 Python SDK。自定义 LiteLLM Provider 属于可选扩展，默认打包版不包含。
 
 ### 历史版本保留
 
@@ -179,10 +183,9 @@ Gemini、DeepSeek 和 Ollama 均通过 HTTP API 调用，打包版不需要额�
 ## 📚 维护文档
 
 - [批量处理逻辑说明](docs/batch_processing_logic.md)
-- [2026-05-20 清理计划、安全加固与打包核验记录](docs/maintenance_log_2026_05_20.md)
-- [2026-05-21 流程优化与依赖核查记录](docs/maintenance_log_2026_05_21.md)
-- [2026-07-16 全面审查、安全优化与发布记录](docs/maintenance_log_2026_07_16.md)
-- [性能优化与重构总结](docs/optimization_and_refactor_2026_01_12.md)
+- [项目结构](PROJECT_STRUCTURE.md) · [贡献指南](CONTRIBUTING.md)
+- [安全政策](SECURITY.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
+- [发布指南](RELEASING.md) · [版本变更](CHANGELOG.md)
 
 ## 📁 项目结构
 
@@ -202,7 +205,7 @@ file-organizer/
 │   ├── i18n.js                # 系统语言适配
 │   └── style.css              # 样式表
 ├── tests/                     # 单元和安全测试
-└── docs/                      # 流程与维护记录
+└── docs/                      # 批量处理说明与界面截图
 ```
 
 ## 🔧 开发说明
@@ -228,7 +231,7 @@ python -m pip check
 python -m pip list --outdated --format=json
 ```
 
-当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller/Pillow；Gemini、DeepSeek、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、Pillow 12.3.0、pywebview 6.2.1 和 PyInstaller 6.22.0。
+当前直接依赖保持精简并限制在兼容主版本范围内：核心功能依赖 FastAPI/Uvicorn/Pydantic/pywebview，打包依赖 PyInstaller；Gemini、DeepSeek、oMLX、Ollama 使用 HTTP 调用，不需要把对应 SDK 打进应用。当前环境已核验 FastAPI 0.141.1、Uvicorn 0.52.1、Pydantic 2.13.4、pywebview 6.2.1 和 PyInstaller 6.22.0。
 
 ## 📦 打包构建
 

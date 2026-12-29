@@ -10,7 +10,6 @@ The exact supported dependency ranges are listed in `requirements.txt`.
 - Uvicorn: BSD 3-Clause License. <https://github.com/encode/uvicorn/blob/master/LICENSE.md>
 - Pydantic: MIT License. <https://github.com/pydantic/pydantic/blob/main/LICENSE>
 - Pydantic Core: MIT License. <https://github.com/pydantic/pydantic-core/blob/main/LICENSE>
-- Pillow: MIT-CMU License. <https://github.com/python-pillow/Pillow/blob/main/LICENSE.md>
 - pywebview: BSD 3-Clause License. <https://github.com/r0x0r/pywebview/blob/master/LICENSE>
 - PyInstaller: GPLv2-or-later with the PyInstaller exception for distributing applications. <https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt>
 

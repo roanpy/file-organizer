@@ -27,8 +27,11 @@ const state = {
     mode: 'organize',        // 'organize' | 'deduplicate'
     useAI: false,            // AI 默认关闭，配置加载后恢复用户选择
     aiRecommendationsCache: {}, // AI 推荐缓存 {groupHash: recommendation}
-    retentionRules: null
+    retentionRules: null,
+    retentionDirty: false
 };
+
+const modalFocusStack = new Map();
 
 // ==============================================================================
 // 初始化
@@ -134,26 +137,33 @@ function findFileCheckbox(groupIndex, path) {
     return row?.querySelector('input[type="checkbox"]') || null;
 }
 
-function syncFileSelectionUI(groupIndex, path, checked) {
-    const checkbox = findFileCheckbox(groupIndex, path);
-    if (!checkbox) return;
-    checkbox.checked = checked;
+function renderSelection() {
+    const active = document.activeElement;
+    const group = active?.closest?.('.group-card')?.dataset.group;
+    const path = active?.dataset?.path;
+    renderGroups();
+    if (group === undefined || !active.matches('input[type="checkbox"]')) return;
+    const replacement = path ? findFileCheckbox(group, path)
+        : document.querySelector(`.group-card[data-group="${group}"] .group-checkbox`);
+    replacement?.focus({ preventScroll: true });
+}
 
-    const row = checkbox.closest('.file-row');
-    if (!row || row.classList.contains('retention-protected')) return;
-    const isDeleteCandidate = row.classList.contains('target') && !checked;
-    row.classList.toggle('delete-candidate', isDeleteCandidate);
-
-    const hint = row.querySelector('.file-decision-hint');
-    if (hint && row.classList.contains('target')) {
-        const translate = window.FileOrganizerI18n?.translate || (value => value);
-        const deleteLabels = new Set(['将替换/删除', translate('将替换/删除')]);
-        if (isDeleteCandidate || deleteLabels.has(hint.textContent.trim())) {
-            const label = translate(isDeleteCandidate ? '将替换/删除' : '保留');
-            hint.textContent = label;
-            hint.title = label;
+function versionLabels(files) {
+    if (files.length === 1) return [state.mode === 'analyze' ? '未匹配' : ''];
+    const versions = files.every(f => /^\d+(\.\d+)*$/.test(f.version));
+    if (!versions && files.some(f => f.version || !f.mtime)) return files.map(() => '需核对');
+    const values = files.map(f => versions ? String(f.version).split('.').map(Number) : [f.mtime]);
+    const compare = (a, b) => {
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            const diff = (a[i] || 0) - (b[i] || 0);
+            if (diff) return diff;
         }
-    }
+        return 0;
+    };
+    const newest = values.reduce((a, b) => compare(a, b) > 0 ? a : b);
+    const tied = values.filter(v => !compare(v, newest)).length > 1;
+    return values.map(v => compare(v, newest) < 0 ? (versions ? '旧版' : '较早修改')
+        : tied ? (versions ? '同版本' : '同时修改') : (versions ? '最新版' : '最近修改'));
 }
 
 function formatFileMtime(timestamp) {
@@ -162,6 +172,48 @@ function formatFileMtime(timestamp) {
     if (Number.isNaN(date.getTime())) return '';
     const locale = window.FileOrganizerI18n?.locale || navigator.language || 'en-US';
     return date.toLocaleDateString(locale, { year: '2-digit', month: '2-digit', day: '2-digit' });
+}
+
+const destinationAttributionFallback = {
+    rule: 'local_match',
+    ai_relation: 'ai_relation',
+    ai_enhanced: 'ai_path',
+    smart_rule: 'local_rule',
+    default: 'default'
+};
+
+const destinationAttributionLabels = {
+    ai_relation: 'AI 匹配已有',
+    ai_path: 'AI 推荐目录',
+    local_match: '本地匹配',
+    local_rule: '本地规则',
+    default: '默认目录',
+    manual: '手动选择'
+};
+
+const destinationAttributionReasons = {
+    ai_relation: 'AI 判断与已有软件为同一产品',
+    ai_path: 'AI 根据软件名称和现有目录推荐',
+    local_match: '已匹配到目标目录中的现有软件',
+    local_rule: '按名称、关键词或目录规则推荐',
+    default: '使用分类默认目录',
+    manual: '已手动选择目标目录'
+};
+
+function destinationAttribution(file, group = {}) {
+    let source = file.chosenTarget
+        ? 'manual'
+        : file.destination_source || destinationAttributionFallback[group.match_source] || 'default';
+    if (!destinationAttributionLabels[source]) source = 'default';
+    const modelReason = source === 'ai_relation' || source === 'ai_path'
+        ? String(file.destination_reason || '').trim()
+        : '';
+    return {
+        source,
+        label: destinationAttributionLabels[source],
+        reason: modelReason || destinationAttributionReasons[source],
+        fromAI: source === 'ai_relation' || source === 'ai_path'
+    };
 }
 
 function isAIProviderReady(provider, config = null) {
@@ -175,8 +227,8 @@ function isAIProviderReady(provider, config = null) {
             providerConfig.api_key_masked
         );
     }
-    if (provider === 'ollama') {
-        return Boolean(providerConfig.url || providerConfig.configured);
+    if (['omlx', 'ollama'].includes(provider)) {
+        return Boolean(providerConfig.url && providerConfig.model_name);
     }
 
     return Boolean(
@@ -191,25 +243,21 @@ function isAIProviderReady(provider, config = null) {
 // 配置管理
 // ==============================================================================
 
+function selectEngine(value) {
+    const items = document.querySelectorAll('#engine-dropdown-menu .dropdown-item');
+    const item = Array.from(items).find(option => option.dataset.value === value);
+    state.currentEngine = value;
+    document.getElementById('current-engine-label').textContent = item?.textContent.trim() || value;
+    document.getElementById('engine-select').value = value;
+}
+
 async function loadConfig() {
     try {
         state.config = await apiCall('/config');
         state.categories = state.config.categories || {};
 
         // 恢复保存的引擎设置
-        if (state.config.current_engine) {
-            state.currentEngine = state.config.current_engine;
-            const engineLabels = {
-                'gemini': 'Gemini',
-                'deepseek': 'DeepSeek',
-                'ollama': 'Ollama'
-            };
-            const labelText = engineLabels[state.currentEngine] || state.currentEngine;
-            const labelEl = document.getElementById('current-engine-label');
-            const selectEl = document.getElementById('engine-select');
-            if (labelEl) labelEl.textContent = labelText;
-            if (selectEl) selectEl.value = state.currentEngine;
-        }
+        if (state.config.current_engine) selectEngine(state.config.current_engine);
 
         updateConfigUI();
         renderCategorySettings();
@@ -228,6 +276,10 @@ async function loadConfig() {
 }
 
 async function saveSettings() {
+    if (state.isAnalyzing || state.processing) {
+        showNotification('请等待当前操作完成', 'warning');
+        return;
+    }
     try {
         // 保存源目录
         const config = {
@@ -238,7 +290,7 @@ async function saveSettings() {
         state.config = { ...state.config, ...config };
 
         const cleanupTabActive = document.getElementById('tab-cleanup')?.classList.contains('active');
-        if (cleanupTabActive) {
+        if (cleanupTabActive || state.retentionDirty) {
             const retentionSaved = await saveRetentionRules(false);
             if (!retentionSaved) return;
         }
@@ -257,6 +309,7 @@ function updateConfigUI() {
 
     updateModelStatus('gemini', state.config.gemini);
     updateModelStatus('deepseek', state.config.deepseek);
+    updateModelStatus('omlx', state.config.omlx);
     updateModelStatus('ollama', state.config.ollama);
 
     // 更新已配置路径统计
@@ -278,7 +331,8 @@ async function toggleAIMode() {
     // 更新 UI
     updateToggleState();
 
-    // 保存状态到后端
+    updateModeIndicator();
+    if (state.mode === 'deduplicate') renderGroups();
     try {
         await apiCall('/config', 'POST', { use_ai: state.useAI });
     } catch (e) {
@@ -293,9 +347,11 @@ function updateToggleState() {
     // 仅根据 state.useAI 更新 UI，不再强制禁用
     if (state.useAI) {
         btn.classList.add('active');
+        btn.setAttribute('aria-checked', 'true');
         btn.title = "已开启 AI 智能辅助";
     } else {
         btn.classList.remove('active');
+        btn.setAttribute('aria-checked', 'false');
         btn.title = "已关闭 AI (如需 AI 智能辅助请开启)";
     }
 
@@ -375,10 +431,9 @@ function renderCategorySettings() {
 
         // 插入到操作按钮之前
         const toggleBtn = `
-            <button type="button" class="btn-text btn-sm ${toggleClass}" 
-                onclick="toggleCategoryCrossMatch('${catId}', event)" 
-                style="margin-right: 8px;"
-                title="${toggleTitle}">
+            <button type="button" class="btn-text btn-sm ${toggleClass}"
+                onclick="toggleCategoryCrossMatch('${catId}', event)"
+                title="${toggleTitle}" aria-label="${toggleTitle}">
                 <i class="fa-solid ${toggleIcon} fa-lg"></i>
             </button>
         `;
@@ -388,7 +443,7 @@ function renderCategorySettings() {
         formatsHTML += `
             <div class="category-item" id="category-item-${catId}">
                 <div class="category-info">
-                    ${nameHTML}
+                    <div class="category-name-row">${nameHTML}</div>
                     <span class="category-id">(${catId})</span>
                 </div>
                 <div class="category-formats">
@@ -417,6 +472,7 @@ async function loadRetentionRules(showToast = false) {
             ...rules
         };
         renderRetentionSettings();
+        state.retentionDirty = false;
         if (showToast) showNotification('清理策略已重新加载', 'success');
     } catch (error) {
         showNotification('加载清理策略失败: ' + error.message, 'error');
@@ -451,6 +507,10 @@ function parseRetentionList(value) {
 }
 
 async function saveRetentionRules(showToast = true) {
+    if (!state.retentionRules) {
+        showNotification('请先重新加载清理策略', 'error');
+        return false;
+    }
     const keepLatestInput = document.getElementById('retention-global-keep-latest');
     const keywordInput = document.getElementById('retention-protected-keywords');
     const directoryInput = document.getElementById('retention-protected-directories');
@@ -464,7 +524,9 @@ async function saveRetentionRules(showToast = true) {
 
     try {
         const result = await apiCall('/retention-rules', 'PUT', payload);
+        if (result.status !== 'success') throw new Error('保存失败');
         state.retentionRules = result.rules || { ...state.retentionRules, ...payload };
+        state.retentionDirty = false;
         renderRetentionSettings();
         const suffix = state.mode === 'deduplicate' ? '，重新生成清理计划后生效' : '';
         if (showToast) showNotification(`清理策略已保存${suffix}`, 'success');
@@ -511,11 +573,24 @@ function updateModelStatus(provider, config) {
  * 检查所有 AI 提供商的连接状态
  * 调用后端 /api/ai-status 端点，更新所有状态指示灯
  */
+async function localModelReady() {
+    const provider = state.currentEngine;
+    if (!['omlx', 'ollama'].includes(provider)) return true;
+    try {
+        const info = await apiCall(`/models/${provider}`, 'POST', {});
+        if (info.connected) return state.useAI && state.currentEngine === provider;
+    } catch {
+        // Local rules remain available even when the service is offline.
+    }
+    showNotification('本地模型不可用，已使用本地规则', 'warning');
+    return false;
+}
+
 async function checkAIStatus() {
     try {
         const status = await apiCall('/ai-status');
 
-        ['gemini', 'deepseek', 'ollama'].forEach(provider => {
+        ['gemini', 'deepseek', 'omlx', 'ollama'].forEach(provider => {
             const providerStatus = status[provider];
             if (!providerStatus) return;
 
@@ -538,7 +613,8 @@ async function checkAIStatus() {
             }
 
             // 更新状态指示灯
-            const dotClass = providerStatus.connected ? 'success' :
+            const dotClass = ['omlx', 'ollama'].includes(provider) && !providerStatus.verified ? '' :
+                providerStatus.connected ? 'success' :
                 (providerStatus.configured ? 'error' : '');
             const dotTitle = providerStatus.connected
                 ? (providerStatus.verified === false ? '已配置，未实时验证' : '连接正常')
@@ -716,48 +792,20 @@ async function toggleCategoryCrossMatch(catId, event) {
 }
 
 function showConfirmation({ title = '请确认', message, confirmText = '确定', danger = false }) {
-    return new Promise(resolve => {
-        const modal = document.getElementById('confirmation-modal');
-        const titleEl = document.getElementById('confirmation-title');
-        const messageEl = document.getElementById('confirmation-message');
-        const confirmBtn = document.getElementById('confirmation-confirm');
-        const cancelBtn = document.getElementById('confirmation-cancel');
-        const closeBtn = document.getElementById('confirmation-close');
-        const previousFocus = document.activeElement;
+    const modal = document.getElementById('confirmation-modal');
+    const titleEl = document.getElementById('confirmation-title');
+    const messageEl = document.getElementById('confirmation-message');
+    const confirmBtn = document.getElementById('confirmation-confirm');
+    const cancelBtn = document.getElementById('confirmation-cancel');
+    const closeBtn = document.getElementById('confirmation-close');
 
-        titleEl.textContent = title;
-        messageEl.textContent = message;
-        confirmBtn.textContent = confirmText;
-        confirmBtn.classList.toggle('btn-danger', danger);
-        confirmBtn.classList.toggle('btn-primary', !danger);
+    titleEl.textContent = title;
+    messageEl.textContent = message;
+    confirmBtn.textContent = confirmText;
+    confirmBtn.classList.toggle('btn-danger', danger);
+    confirmBtn.classList.toggle('btn-primary', !danger);
 
-        const cleanup = result => {
-            modal.classList.add('hidden');
-            confirmBtn.removeEventListener('click', onConfirm);
-            cancelBtn.removeEventListener('click', onCancel);
-            closeBtn.removeEventListener('click', onCancel);
-            modal.removeEventListener('click', onBackdrop);
-            document.removeEventListener('keydown', onKeydown);
-            previousFocus?.focus();
-            resolve(result);
-        };
-        const onConfirm = () => cleanup(true);
-        const onCancel = () => cleanup(false);
-        const onBackdrop = event => {
-            if (event.target === modal) cleanup(false);
-        };
-        const onKeydown = event => {
-            if (event.key === 'Escape') cleanup(false);
-        };
-
-        confirmBtn.addEventListener('click', onConfirm);
-        cancelBtn.addEventListener('click', onCancel);
-        closeBtn.addEventListener('click', onCancel);
-        modal.addEventListener('click', onBackdrop);
-        document.addEventListener('keydown', onKeydown);
-        modal.classList.remove('hidden');
-        cancelBtn.focus();
-    });
+    return requestDecision(modal, cancelBtn, closeBtn, [[confirmBtn, true]], false);
 }
 
 async function deleteCategory(catId, event) {
@@ -788,7 +836,7 @@ async function deleteCategory(catId, event) {
 
 
 function closeAddCategoryModal() {
-    document.getElementById('add-category-modal').classList.add('hidden');
+    closeModal('add-category-modal');
     // 清空输入
     document.getElementById('new-cat-id').value = '';
     document.getElementById('new-cat-name').value = '';
@@ -802,7 +850,7 @@ function addNewCategory(event) {
     }
 
     // 打开模态框
-    document.getElementById('add-category-modal').classList.remove('hidden');
+    openModal('add-category-modal');
     document.getElementById('new-cat-id').focus();
 }
 
@@ -881,35 +929,47 @@ async function restoreCategoryDefaults(catId) {
 // 加载源目录软件（默认显示）
 // ==============================================================================
 
-async function loadSourceSoftware() {
-    const loadingEl = document.getElementById('loading-state');
-    const emptyEl = document.getElementById('empty-state');
-    const listEl = document.getElementById('groups-list');
-    const hintEl = document.getElementById('analyze-hint');
-
-    loadingEl.classList.remove('hidden');
-    emptyEl.classList.add('hidden');
-    listEl.classList.add('hidden');
-
-    // 重置模式和按钮文字 (退出查重模式)
-    state.mode = 'organize';
-    updateModeIndicator(); // 更新模式指示器
-    const processBtnSpan = document.querySelector('#process-btn span');
-    if (processBtnSpan) processBtnSpan.textContent = '批量入库整理';
-
+// A single owner controls the loading indicator and restores the previous view on failure.
+async function runListRequest(buttonId, errorPrefix, load) {
+    if (state.isAnalyzing) return;
+    state.isAnalyzing = true;
+    const button = buttonId && document.getElementById(buttonId);
+    const original = button?.innerHTML;
+    const loading = document.getElementById('loading-state');
+    const panels = ['groups-list', 'empty-state', 'analyze-hint'].map(id => document.getElementById(id));
+    const hidden = panels.map(panel => panel.classList.contains('hidden'));
+    const previousMode = state.mode;
+    const previousGroups = state.analysisGroups;
     try {
-        const data = await apiCall('/software');
+        panels.forEach(panel => panel.classList.add('hidden'));
+        loading.classList.remove('hidden');
+        if (button) button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>分析中...</span>';
+        await load();
+    } catch (error) {
+        if (state.analysisGroups === previousGroups) {
+            state.mode = previousMode;
+            updateModeIndicator();
+            panels.forEach((panel, i) => panel.classList.toggle('hidden', hidden[i]));
+            if (!previousGroups.length) panels[1].classList.remove('hidden');
+        }
+        showNotification(errorPrefix + error.message, 'error');
+    } finally {
+        state.isAnalyzing = false;
+        loading.classList.add('hidden');
+        if (button) button.innerHTML = original;
+    }
+}
 
-        // 按当前平台过滤
-        // state.sourceSoftware = data.software.filter(s => s.platform === state.currentPlatform);
-        // 改为：显示所有扫描到的软件
+async function loadSourceSoftware() {
+    return runListRequest(null, '加载失败: ', async () => {
+        const data = await apiCall('/software');
+        const hintEl = document.getElementById('analyze-hint');
+        state.mode = 'organize';
+        updateModeIndicator();
         state.sourceSoftware = data.software;
         state.targetSoftware = [];
         state.isAnalyzed = false;
         state.deletedGroups = new Set(); // Reset deleted groups on reload
-
-        // 更新统计
-        updateStats();
 
         // 将源文件转为分组格式显示（每个文件单独一组）
         state.analysisGroups = state.sourceSoftware.map(software => ({
@@ -928,20 +988,10 @@ async function loadSourceSoftware() {
             }
         });
 
-        if (state.analysisGroups.length > 0) {
-            hintEl.classList.remove('hidden');
-            renderGroups();
-        } else {
-            emptyEl.classList.remove('hidden');
-            hintEl.classList.add('hidden');
-        }
-
-    } catch (error) {
-        showNotification('加载失败: ' + error.message, 'error');
-        emptyEl.classList.remove('hidden');
-    } finally {
-        loadingEl.classList.add('hidden');
-    }
+        updateStats();
+        hintEl.classList.toggle('hidden', !state.analysisGroups.length);
+        renderGroups();
+    });
 }
 
 function updateStats() {
@@ -1010,7 +1060,7 @@ function updateModeIndicator() {
 // ==============================================================================
 
 async function inputManagement() {
-    if (state.isAnalyzing) {
+    if (state.isAnalyzing || state.processing) {
         showNotification('分析正在进行中...', 'warning');
         return;
     }
@@ -1020,46 +1070,21 @@ async function inputManagement() {
         return;
     }
 
-    state.isAnalyzing = true;
-    state.mode = 'analyze';
-    updateModeIndicator(); // 更新模式指示器
-
-    const loadingEl = document.getElementById('loading-state');
-    const listEl = document.getElementById('groups-list');
-    const hintEl = document.getElementById('analyze-hint');
-
-    loadingEl.classList.remove('hidden');
-    listEl.classList.add('hidden');
-    hintEl.classList.add('hidden');
-
-    const btn = document.getElementById('analyze-btn');
-    const originalContent = '<i class="fa-solid fa-inbox"></i> <span>文件入库扫描</span>';
-
-    let effectiveUseAI = state.useAI;
-
-    // 根据是否使用 AI 显示不同文本
-    if (!state.useAI) {
-        // 非 AI 模式时的轻量引导
-        showNotification('提示：开启右上角 AI 开关可获得更精准的智能分组建议', 'info');
-    }
-
-    if (effectiveUseAI && !isAIProviderReady(state.currentEngine)) {
-        showNotification(`AI 引擎 (${state.currentEngine}) 未配置，已使用本地规则继续`, 'warning');
-        effectiveUseAI = false;
-    }
-
-    if (effectiveUseAI) {
-        btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles fa-spin"></i> <span>AI 分析中...</span>';
-    } else {
-        btn.innerHTML = '<i class="fa-solid fa-filter fa-bounce"></i> <span>规则匹配中...</span>';
-    }
-
-    try {
-        // 调用 分析 API (aiAnalyze 改名)
+    return runListRequest('analyze-btn', '分析失败: ', async () => {
+        const engine = state.currentEngine;
+        let effectiveUseAI = state.useAI;
+        if (effectiveUseAI && !isAIProviderReady(engine)) {
+            showNotification(`AI 引擎 (${engine}) 未配置，已使用本地规则继续`, 'warning');
+            effectiveUseAI = false;
+        }
+        if (effectiveUseAI) effectiveUseAI = await localModelReady();
         const result = await apiCall('/analyze', 'POST', {
-            engine: state.currentEngine,
+            engine,
             use_ai: effectiveUseAI // AI 未配置时自动降级为本地规则
         });
+        state.mode = 'analyze';
+        updateModeIndicator();
+        state.deletedGroups = new Set();
 
         state.analysisGroups = result.groups || [];
         state.targetSoftware = result.target_software || [];
@@ -1113,16 +1138,9 @@ async function inputManagement() {
         renderGroups();
 
         const matchedGroups = state.analysisGroups.filter(g => g.files.length > 1).length;
-        const methodText = effectiveUseAI ? 'AI 分析' : '规则匹配';
-        showNotification(`${methodText}完成！找到 ${matchedGroups} 个匹配组`, 'success');
+        showNotification(`找到 ${matchedGroups} 个匹配组`, 'success');
 
-    } catch (error) {
-        showNotification('分析失败: ' + error.message, 'error');
-    } finally {
-        state.isAnalyzing = false;
-        loadingEl.classList.add('hidden');
-        btn.innerHTML = originalContent;
-    }
+    });
 }
 
 // ==============================================================================
@@ -1130,61 +1148,23 @@ async function inputManagement() {
 // ==============================================================================
 
 function computeDuplicateGroupCacheKey(group) {
-    const fileSignature = (group.files || [])
-        .map(file => [
-            file.path || '',
-            file.filename || '',
-            file.version || '',
-            file.size || 0,
-            Math.round(file.mtime || 0)
-        ].join('|'))
-        .sort()
-        .join(';');
-
-    return `${group.software_name || ''}:${fileSignature}`;
+    // AI indices refer to this exact order.
+    return JSON.stringify(['validated-v2', state.currentEngine, state.config[state.currentEngine]?.model_name,
+        group.software_name, group.files.map(f => [f.path, f.version, f.size, f.mtime, f.locked, f.retention_protected])]);
 }
 
 async function deduplicateFiles() {
-    if (state.isAnalyzing) return;
-
-    // 切换模式
-    state.mode = 'deduplicate';
-    updateModeIndicator(); // 更新模式指示器
-    state.isAnalyzing = true;
-
-    // UI 状态更新
-    const loadingEl = document.getElementById('loading-state');
-    const listEl = document.getElementById('groups-list');
-    const emptyEl = document.getElementById('empty-state');
-    const hintEl = document.getElementById('analyze-hint');
-
-    loadingEl.classList.remove('hidden');
-    listEl.classList.add('hidden');
-    emptyEl.classList.add('hidden');
-    hintEl.classList.add('hidden');
-
-    // 按钮状态
-    const btn = document.getElementById('dedupe-btn');
-    const originalContent = btn.innerHTML;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>分析中...</span>';
-
-    try {
+    if (state.processing) return;
+    return runListRequest('dedupe-btn', '查重分析失败: ', async () => {
         const result = await apiCall('/analyze/duplicates', 'POST');
-
-        // 立即隐藏 Loading，防止后续逻辑阻塞 UI
-        loadingEl.classList.add('hidden');
-        listEl.classList.remove('hidden');
-        if (state.analysisGroups && state.analysisGroups.length === 0) {
-            emptyEl.classList.remove('hidden');
-        }
-
+        state.mode = 'deduplicate';
+        updateModeIndicator();
         state.analysisGroups = result.groups || [];
         state.sourceSoftware = []; // 查重模式下清空源
         state.targetSoftware = []; // 显示用，这里不重要
         state.deletedGroups = new Set(); // Reset deleted groups for deduplication
 
-        // 更新统计 (只显示清理计划分组)
-        document.getElementById('stat-groups').textContent = state.analysisGroups.length;
+        updateStats();
 
         // 自动勾选保留规则：
         // 1. 硬保护策略永远勾选。
@@ -1212,19 +1192,17 @@ async function deduplicateFiles() {
         // 更新清理按钮状态
         updateCleanupButtonState();
 
-        // 更新操作按钮文字
-        const processBtnSpan = document.querySelector('#process-btn span');
-        if (processBtnSpan) processBtnSpan.textContent = '执行清理计划';
 
         showNotification(`清理计划已生成：${result.count} 组疑似重复`, 'success');
 
         // ======================================================================
-        // Phase 6: AI 增强 (先显示列表，后台分析)
-        // 逻辑：
-        // 1. 始终加载并应用已缓存的 AI 建议 (不管 AI 开关)
-        // 2. 如果 AI 开启 且 有新的/变化的分组，后台调用 AI 分析
-        // 3. 分析完成后更新 UI
-        // ======================================================================
+        if (!state.useAI) return;
+        if (!isAIProviderReady(state.currentEngine)) {
+            showNotification('AI 未配置，已使用本地规则', 'info');
+            return;
+        }
+        if (!await localModelReady()) return;
+        const reviewedGroups = state.analysisGroups;
         (async () => {
             try {
                 const groupHashMap = {}; // {groupIndex: hash}
@@ -1245,21 +1223,11 @@ async function deduplicateFiles() {
 
                 // === 3. 如果有待分析的分组 且 AI 开启，后台分析 ===
                 if (groupsToAnalyze.length > 0 && state.useAI) {
-                    // 更新 UI 提示正在进行 AI 分析 (不阻塞)
-                    const modeIndicator = document.querySelector('.mode-tag');
-                    const originalModeText = modeIndicator?.textContent || '';
-                    if (modeIndicator) {
-                        modeIndicator.innerHTML = `${originalModeText} <span class="ai-analyzing-inline"><i class="fa-solid fa-spinner fa-spin"></i> 分析中(${groupsToAnalyze.length})</span>`;
-                    }
-
                     const aiResult = await apiCall('/analyze/duplicates/ai', 'POST', {
                         groups: groupsToAnalyze
                     });
 
-                    // 恢复模式标签
-                    if (modeIndicator) modeIndicator.textContent = originalModeText;
-
-                    // === 4. 将结果存入缓存 ===
+                    if (!state.useAI || reviewedGroups !== state.analysisGroups) return;
                     const newRecommendations = {};
                     if (aiResult && aiResult.recommendations) {
                         aiResult.recommendations.forEach(rec => {
@@ -1288,7 +1256,8 @@ async function deduplicateFiles() {
                     // === 5. 应用新分析的建议到 UI ===
                     applyAIRecommendationsToUI(groupHashMap);
 
-                    showNotification(`AI 分析完成 (新增 ${groupsToAnalyze.length} 组)`, 'success');
+                    const count = Object.keys(newRecommendations).length;
+                    showNotification(count ? `AI 建议 · ${count}` : '未收到 AI 建议，已保留本地结果', 'info');
                 } else if (Object.keys(state.aiRecommendationsCache).length > 0) {
                     // 有缓存但无新分析
                     const cachedCount = state.analysisGroups.filter((g, i) =>
@@ -1299,19 +1268,13 @@ async function deduplicateFiles() {
                     }
                 }
             } catch (error) {
-                console.error('AI Enrichment Error:', error);
+                if (state.useAI && reviewedGroups === state.analysisGroups) {
+                    showNotification('未收到 AI 建议，已保留本地结果', 'info');
+                }
             }
         })();
 
-    } catch (error) {
-        showNotification('查重分析失败: ' + error.message, 'error');
-        state.mode = 'organize'; // 失败回退
-        loadSourceSoftware();
-    } finally {
-        state.isAnalyzing = false;
-        loadingEl.classList.add('hidden');
-        btn.innerHTML = originalContent;
-    }
+    });
 }
 
 // ==============================================================================
@@ -1323,73 +1286,200 @@ async function deduplicateFiles() {
  * @param {Object} groupHashMap - {groupIndex: hash} 映射
  */
 function applyAIRecommendationsToUI(groupHashMap) {
+    if (!state.useAI || state.mode !== 'deduplicate') return;
     state.analysisGroups.forEach((group, index) => {
-        const hash = groupHashMap[index];
-        const cachedRec = state.aiRecommendationsCache[hash];
-
-        if (cachedRec) {
-            if (state.mode === 'deduplicate' && Array.isArray(cachedRec.keep_indices)) {
-                const hasManualOrProtected = group.files.some(f =>
-                    f.has_keep_rule || f.retention_protected || typeof f.manual_keep === 'boolean'
-                );
-
-                // AI 只在没有手动/策略保护时接管默认勾选；保护项始终保留。
-                if (!hasManualOrProtected) {
-                    group.files.forEach((file, fileIndex) => {
-                        const key = `${index}|${file.path}`;
-                        const shouldKeep = cachedRec.keep_indices.includes(fileIndex);
-                        if (shouldKeep || file.retention_protected) {
-                            state.selectedToKeep.add(key);
-                        } else {
-                            state.selectedToKeep.delete(key);
-                        }
-
-                        syncFileSelectionUI(index, file.path, state.selectedToKeep.has(key));
-                    });
-                }
-            }
-
-            const groupCard = document.querySelector(`.group-card[data-group="${index}"]`);
-            if (groupCard && !groupCard.querySelector('.ai-recommendation-badge')) {
-                // 1. 添加推荐徽章
-                const header = groupCard.querySelector('.group-header');
-                if (header) {
-                    const badge = document.createElement('div');
-                    badge.className = 'ai-recommendation-badge';
-                    badge.innerHTML = `<i class="fa-solid fa-robot"></i> AI 建议`;
-                    header.appendChild(badge);
-                }
-
-                // 2. 添加理由文本
-                const fileList = groupCard.querySelector('.group-files');
-                if (fileList && cachedRec.reason) {
-                    const reasonDiv = document.createElement('div');
-                    reasonDiv.className = 'ai-reason';
-                    reasonDiv.textContent = `💡 ${cachedRec.reason}`;
-                    groupCard.insertBefore(reasonDiv, fileList);
-                }
-
-                // 3. 高亮推荐文件
-                if (cachedRec.keep_indices && cachedRec.keep_indices.length > 0) {
-                    const fileItems = groupCard.querySelectorAll('.file-item, .file-row');
-                    cachedRec.keep_indices.forEach(idx => {
-                        if (fileItems[idx]) {
-                            fileItems[idx].classList.add('ai-recommended');
-                            const hint = fileItems[idx].querySelector('.file-decision-hint');
-                            if (hint && !hint.textContent.includes('AI')) {
-                                hint.textContent = 'AI 建议保留';
-                            }
-                        }
-                    });
-                }
-            }
-        }
+        const key = groupHashMap[index];
+        if (key !== computeDuplicateGroupCacheKey(group)) return;
+        const rec = state.aiRecommendationsCache[key];
+        if (!Array.isArray(rec?.keep_indices) || !rec.keep_indices.length ||
+            !rec.keep_indices.every(i => Number.isInteger(i) && i >= 0 && i < group.files.length)) return;
+        group.aiAdvice = rec;
     });
+    renderGroups();
 }
 
 // ==============================================================================
 // 渲染分组列表
 // ==============================================================================
+
+function buildTargetSelectOptions(file, group) {
+    const categoryId = file.category || 'mac';
+    const suggestedPath = file.chosenTarget || file.recommended_path || group.suggested_path || '';
+    const defaultTargetDir = state.categories[categoryId]?.target_dir || '';
+    const normalizePath = (p) => p && p.endsWith('/') ? p.slice(0, -1) : p;
+    const normSuggested = normalizePath(suggestedPath);
+    const addedPaths = new Set();
+    let options = '';
+
+    const addOption = (path, displayName) => {
+        if (!path || addedPaths.has(path)) return;
+        const isSelected = normalizePath(path) === normSuggested ? 'selected' : '';
+        options += `<option value="${escapeHtml(path)}" ${isSelected}>${escapeHtml(displayName)}</option>`;
+        addedPaths.add(path);
+    };
+
+    // 1. Existing target folders in this group (top priority)
+    group.files.filter(f => f.location === 'target').forEach(targetFile => {
+        const parentDir = targetFile.parent_dir || '';
+        const targetDirPath = parentDir && defaultTargetDir
+            ? (parentDir.startsWith('/') ? parentDir : `${defaultTargetDir}/${parentDir}`)
+            : defaultTargetDir;
+        if (targetDirPath) {
+            addOption(targetDirPath, parentDir || '根目录 (匹配)');
+        }
+    });
+
+    // 2. Ensure recommended / chosen path is always selectable
+    if (suggestedPath && !addedPaths.has(suggestedPath)) {
+        let display = suggestedPath;
+        if (defaultTargetDir && suggestedPath.startsWith(defaultTargetDir)) {
+            display = suggestedPath.substring(defaultTargetDir.length).replace(/^\//, '');
+        }
+        if (!display) {
+            const catName = state.categories[categoryId]?.name || categoryId;
+            display = `${catName} (根目录)`;
+        }
+        addOption(suggestedPath, display);
+    }
+
+    // 3. Category default root folder
+    if (defaultTargetDir) {
+        const catName = state.categories[categoryId]?.name || categoryId;
+        addOption(defaultTargetDir, `${catName} (根目录)`);
+    }
+
+    // 4. Level-1 subdirectories sorted by name
+    const level1Dirs = (state.directories[categoryId] || [])
+        .filter(dir => dir.rel_path && !dir.rel_path.includes('/') && !dir.rel_path.includes('\\'))
+        .sort((a, b) => (a.rel_path || a.name || '').localeCompare(b.rel_path || b.name || ''));
+    level1Dirs.forEach(dir => addOption(dir.path, dir.rel_path));
+
+    return options || '<option value="">未配置目录</option>';
+}
+
+function fileDecision(file, isSelected, conflict, skipCleanup) {
+    const isSource = file.location === 'source';
+    const isProtected = Boolean(file.retention_protected || file.locked);
+    conflict = !isSource && conflict;
+    const isDeleteCandidate = !isSource && !isSelected && !isProtected && !conflict && !skipCleanup;
+    const locationClass = isSource ? 'source' : 'target';
+    const rowClass = [
+        'file-row',
+        locationClass,
+        isProtected ? 'retention-protected' : '',
+        isDeleteCandidate ? 'delete-candidate' : '',
+        isSource && !isSelected ? 'skipped-source' : '',
+        !isSource && !isProtected && conflict ? 'overwrite-review' : '',
+        !isSource && !isProtected && !isSelected && skipCleanup ? 'skipped-target' : '',
+        file.recommended_keep ? 'recommended-keep' : ''
+    ].filter(Boolean).join(' ');
+    const decisionHint = file.locked ? '已锁定'
+        : isProtected ? '策略保护'
+            : isSource ? (isSelected ? '待入库' : '跳过')
+                : conflict ? '同名待确认'
+                    : isSelected ? '保留'
+                        : skipCleanup ? '跳过'
+                            : '待清理';
+    return {
+        isSource,
+        isSelected,
+        isProtected,
+        isDeleteCandidate,
+        locationClass,
+        locationLabel: isSource ? '源目录' : '目标目录',
+        rowClass,
+        decisionHint,
+        lockTitle: file.locked ? '解锁此版本' : '锁定此版本'
+    };
+}
+
+function renderFileRow(file, group, groupIndex, fileIndex, ctx) {
+    const meta = ctx.decisions[fileIndex];
+    const safeFilename = escapeHtml(file.filename || '');
+    const safeFilePath = escapeHtml(file.path || '');
+    const safeDecisionHint = escapeHtml(meta.decisionHint);
+    const categoryId = file.category || 'mac';
+    const categoryName = file.category_name || state.categories[categoryId]?.name || '未知';
+    const safeCategoryName = escapeHtml(categoryName);
+    const categoryClass = (categoryId || 'unknown').replace(/[^a-z0-9_-]/gi, '-');
+    const safeVersion = escapeHtml(file.version || '');
+    const safeModifiedDate = escapeHtml(formatFileMtime(file.mtime));
+    const safeSize = escapeHtml(file.size_formatted || '-');
+    const safeDefaultTargetPath = escapeHtml(ctx.defaultTargetPath);
+    const existingPathLabel = file.parent_dir || '/';
+    const safeExistingPathLabel = escapeHtml(existingPathLabel);
+    const attribution = meta.isSource ? destinationAttribution(file, group) : null;
+    const versionLabel = ctx.labels[fileIndex] || '';
+
+    const targetCol = meta.isSource ? `
+        <div class="file-col-target">
+            <select class="inline-target-select"
+                    id="file-target-${groupIndex}-${fileIndex}"
+                    onchange="chooseTarget(${groupIndex},${fileIndex},this.value)"
+                    data-path="${safeFilePath}">
+                ${buildTargetSelectOptions(file, group)}
+            </select>
+            ${attribution ? `
+                <div class="destination-attribution ${attribution.fromAI ? 'is-ai' : ''}" title="${escapeHtml(attribution.reason)}">
+                    <span class="destination-origin">${escapeHtml(attribution.label)}</span>
+                    <span class="destination-reason">${escapeHtml(attribution.reason)}</span>
+                </div>
+            ` : ''}
+        </div>
+    ` : `
+        <div class="file-col-target">
+            <span class="existing-path" title="${safeExistingPathLabel}"><i class="fa-solid fa-folder"></i>${safeExistingPathLabel}</span>
+        </div>
+    `;
+
+    const protectionControl = !meta.isSource
+        ? `<button class="version-lock" aria-pressed="${!!file.locked}" aria-label="${meta.lockTitle}" title="${meta.lockTitle}" onclick="toggleVersionLock(${groupIndex},${fileIndex},this)"><i class="fa-solid ${file.locked ? 'fa-lock' : 'fa-lock-open'}"></i></button>`
+        : '';
+    const policyIcon = !meta.isSource && meta.isProtected && !file.locked
+        ? `<i class="fa-solid fa-shield-halved" title="${escapeHtml(file.retention_reason || '此文件受保留策略保护')}"></i>`
+        : '';
+
+    return `
+        <div class="${meta.rowClass}" data-path="${safeFilePath}" data-default-target="${safeDefaultTargetPath}">
+            <label class="file-col-check">
+                <input type="checkbox"
+                       aria-labelledby="file-name-${groupIndex}-${fileIndex} file-action-${groupIndex}-${fileIndex}"
+                       ${meta.isSelected ? 'checked' : ''}
+                       ${meta.isProtected ? 'disabled' : ''}
+                       title="${meta.isProtected ? escapeHtml(file.retention_reason || '此文件受保留策略保护') : ''}"
+                       data-path="${safeFilePath}"
+                       data-group="${groupIndex}"
+                       onchange="toggleFileKeep(this.dataset.path, this.checked, parseInt(this.dataset.group))">
+            </label>
+            <div class="file-col-name">
+                <i class="fa-solid ${meta.isSource ? 'fa-arrow-right-to-bracket' : 'fa-folder-tree'}"></i>
+                <div class="file-name-stack">
+                    <span id="file-name-${groupIndex}-${fileIndex}" class="filename" title="${safeFilename}">${safeFilename}</span>
+                    <div class="file-badges">
+                        <span class="category-tag ${categoryClass}">${safeCategoryName}</span>
+                        ${versionLabel ? `<span class="version-state ${versionLabel === '最新版' || versionLabel === '最近修改' ? 'newest' : ''}">${versionLabel}</span>` : ''}
+                        <span id="file-action-${groupIndex}-${fileIndex}" class="file-decision-hint" title="${escapeHtml(file.retention_reason || meta.decisionHint)}">${safeDecisionHint}</span>
+                        ${policyIcon}
+                        ${protectionControl}
+                        ${ctx.advice?.keep_indices?.includes(fileIndex) ? '<span class="ai-note">AI 建议保留</span>' : ''}
+                    </div>
+                </div>
+            </div>
+            <div class="file-col-location">
+                <span class="location-tag ${meta.locationClass}">${meta.locationLabel}</span>
+            </div>
+            <div class="file-col-size">${safeSize}</div>
+            <div class="file-col-version">
+                ${safeVersion
+            ? `<span class="version-tag" title="版本 ${safeVersion}">v${safeVersion}</span>`
+            : safeModifiedDate
+                ? `<span class="modified-date-tag" title="未识别版本，显示文件修改日期">修改 ${safeModifiedDate}</span>`
+                : '<span class="version-empty">-</span>'}
+            </div>
+            ${targetCol}
+        </div>
+    `;
+}
 
 function renderGroups() {
     const emptyEl = document.getElementById('empty-state');
@@ -1405,21 +1495,29 @@ function renderGroups() {
     listEl.classList.remove('hidden');
 
     listEl.innerHTML = state.analysisGroups.map((group, groupIndex) => {
-        // Skip deleted groups
         if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return '';
 
         const hasTarget = group.files.some(f => f.location === 'target');
         const cardClass = hasTarget ? 'group-card has-match' : 'group-card';
         const isDuplicateGroup = state.mode === 'deduplicate' || group.is_duplicate_group;
         const retentionSummary = group.retention_summary || {};
-        const protectedCount = retentionSummary.protected_count || 0;
-        const deleteCandidateCount = retentionSummary.delete_candidate_count || 0;
+        const labels = versionLabels(group.files);
+        const sources = group.files.filter(f => f.location === 'source');
+        const selected = sources.filter(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
+        const skipCleanup = sources.length && !selected.length;
+        const destinations = new Set(selected.map(f => destinationPathForTransfer({
+            destination: f.chosenTarget || f.recommended_path || group.suggested_path ||
+                state.categories[f.category || 'mac']?.target_dir || '',
+            filename: f.filename
+        })));
+        const advice = state.useAI && group.aiAdvice;
+        const protectedCount = group.files.filter(f => f.locked || f.retention_protected).length;
+        const decisions = group.files.map(file => fileDecision(file,
+            state.selectedToKeep.has(`${groupIndex}|${file.path}`), destinations.has(file.path), skipCleanup));
+        const deleteCandidateCount = decisions.filter(item => item.isDeleteCandidate).length;
         const safeGroupName = escapeHtml(group.software_name || '未命名分组');
-
-        // 找到目标目录中已有软件的路径
         const existingTarget = group.files.find(f => f.location === 'target');
         const defaultTargetPath = existingTarget ? (existingTarget.parent_dir || '') : '';
-        const safeDefaultTargetPath = escapeHtml(defaultTargetPath);
 
         const cleanupSummary = isDuplicateGroup ? `
             <div class="cleanup-summary">
@@ -1430,11 +1528,14 @@ function renderGroups() {
             </div>
         ` : '';
 
+        const rowCtx = { labels, decisions, advice, defaultTargetPath };
+
         return `
         <div class="${cardClass}" data-group="${groupIndex}">
             <div class="group-header">
                 <div class="group-title">
                     <input type="checkbox" class="group-checkbox"
+                           ${group.files.every(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`)) ? 'checked' : ''}
                            onclick="toggleGroupAll(${groupIndex}, this.checked)">
                     <i class="fa-solid fa-cube"></i>
                     <span class="group-name" title="${safeGroupName}">${safeGroupName}</span>
@@ -1461,299 +1562,51 @@ function renderGroups() {
                 </div>
             </div>
             ${cleanupSummary}
+            ${advice?.reason ? `<div class="ai-reason">AI 建议 · ${escapeHtml(advice.reason)}</div>` : ''}
             <div class="group-files">
-                ${(group.files || []).map((file, fileIndex) => {
-            const isSource = file.location === 'source';
-            const keepKey = `${groupIndex}|${file.path}`;
-            const isSelected = state.selectedToKeep.has(keepKey);
-            const isProtected = Boolean(file.retention_protected);
-            const isDeleteCandidate = !isSource && !isSelected && !isProtected;
-            const locationClass = isSource ? 'source' : 'target';
-            const locationLabel = isSource ? '源目录' : '目标目录';
-            const rowClass = [
-                'file-row',
-                locationClass,
-                isProtected ? 'retention-protected' : '',
-                isDeleteCandidate ? 'delete-candidate' : '',
-                file.recommended_keep ? 'recommended-keep' : ''
-            ].filter(Boolean).join(' ');
-            const decisionHint = isProtected
-                ? (file.retention_reason || '受保护')
-                : isDeleteCandidate
-                    ? '将替换/删除'
-                    : isSelected
-                        ? (file.recommend_reason || '保留')
-                        : '';
-            const safeFilename = escapeHtml(file.filename || '');
-            const safeFilePath = escapeHtml(file.path || '');
-            const safeDecisionHint = escapeHtml(decisionHint);
-            const categoryId = file.category || 'mac';
-            const categoryName = file.category_name || state.categories[categoryId]?.name || '未知';
-            const safeCategoryName = escapeHtml(categoryName);
-            const categoryClass = (categoryId || 'unknown').replace(/[^a-z0-9_-]/gi, '-');
-            const safeVersion = escapeHtml(file.version || '');
-            const safeModifiedDate = escapeHtml(formatFileMtime(file.mtime));
-            const safeSize = escapeHtml(file.size_formatted || '-');
-            // 智能下拉框逻辑：
-            // 1. 优先显示匹配到的目录 (Top Priority)
-            // 2. 显示一级子目录 (Level-1 Subdirectories)
-            // 3. 总是包含根目录
-            // 4. 自动选中建议的路径 (suggestedPath)
-
-            let targetOptions = '';
-            const addedPaths = new Set();
-
-            // 获取建议路径 (优先使用文件特定的推荐路径，其次是组的推荐路径)
-            const suggestedPath = file.recommended_path || group.suggested_path || '';
-            const defaultTargetDir = state.categories[categoryId]?.target_dir || '';
-
-            // 辅助函数：标准化路径 (移除末尾斜杠)
-            const normalizePath = (p) => p && p.endsWith('/') ? p.slice(0, -1) : p;
-            const normSuggested = normalizePath(suggestedPath);
-
-            // 辅助函数：添加选项
-            const addOption = (path, displayName, icon = '📂') => {
-                if (!path || addedPaths.has(path)) return;
-
-                const normPath = normalizePath(path);
-                const isSelected = normPath === normSuggested ? 'selected' : '';
-
-                targetOptions += `<option value="${escapeHtml(path)}" ${isSelected}>${icon} ${escapeHtml(displayName)}</option>`;
-                addedPaths.add(path);
-            };
-
-            // 1. 添加匹配到的路径 (High Priority)
-            // 从同组的目标文件中提取
-            const targetFilesInGroup = group.files.filter(f => f.location === 'target');
-            targetFilesInGroup.forEach(targetFile => {
-                let targetDirPath = '';
-                const parentDir = targetFile.parent_dir || '';
-
-                if (parentDir && defaultTargetDir) {
-                    targetDirPath = parentDir.startsWith('/') ? parentDir : `${defaultTargetDir}/${parentDir}`;
-                } else if (defaultTargetDir) {
-                    targetDirPath = defaultTargetDir;
-                }
-
-                if (targetDirPath) {
-                    const displayPath = parentDir || '根目录 (匹配)';
-                    addOption(targetDirPath, displayPath, '🎯');
-                }
-            });
-
-            // 1.5 确保建议路径也被添加 (如果它不在匹配列表中)
-            // 解决图2问题：如果没有名字，应该显示为根目录
-            if (suggestedPath && !addedPaths.has(suggestedPath)) {
-                // 计算相对路径用于显示
-                let display = suggestedPath;
-                if (defaultTargetDir && suggestedPath.startsWith(defaultTargetDir)) {
-                    display = suggestedPath.substring(defaultTargetDir.length).replace(/^\//, '');
-                }
-
-                // 如果是根目录 (display为空)，显示明确名称
-                if (!display) {
-                    const catName = state.categories[categoryId]?.name || categoryId;
-                    display = `${catName} (根目录)`;
-                }
-
-                addOption(suggestedPath, display, '✨');
-            }
-
-            // 2. 添加根目录 (放在一级目录之前，作为默认选项)
-            if (defaultTargetDir) {
-                const categoryName = state.categories[categoryId]?.name || categoryId;
-                addOption(defaultTargetDir, `${categoryName} (根目录)`, '📁');
-            }
-
-            // 3. 添加一级子目录 (Level-1)，按名称排序
-            const allDirectories = (state.directories[categoryId] || []).sort((a, b) => {
-                const nameA = a.rel_path || a.name || '';
-                const nameB = b.rel_path || b.name || '';
-                return nameA.localeCompare(nameB);
-            });
-
-            allDirectories.forEach(dir => {
-                // 仅显示一级子目录：rel_path 不包含分隔符
-                const isLevel1 = dir.rel_path && !dir.rel_path.includes('/') && !dir.rel_path.includes('\\');
-
-                if (isLevel1) {
-                    addOption(dir.path, dir.rel_path);
-                }
-            });
-
-            // 4. 如果没有选项，显示未配置
-            if (!targetOptions) {
-                targetOptions += `<option value="">未配置目录</option>`;
-            }
-
-            const existingPathLabel = file.parent_dir || '/';
-            const safeExistingPathLabel = escapeHtml(existingPathLabel);
-            const targetCol = isSource ? `
-                        <div class="file-col-target">
-                            <select class="inline-target-select" 
-                                    id="file-target-${groupIndex}-${fileIndex}"
-                                    data-path="${safeFilePath}">
-                                ${targetOptions}
-                            </select>
-                        </div>
-                    ` : `
-                        <div class="file-col-target">
-                            <span class="existing-path" title="${safeExistingPathLabel}">📁 ${safeExistingPathLabel}</span>
-                        </div>
-                    `;
-
-            return `
-                    <div class="${rowClass}" data-path="${safeFilePath}" data-default-target="${safeDefaultTargetPath}">
-                        <div class="file-col-check">
-                            <input type="checkbox" 
-                                   ${isSelected ? 'checked' : ''}
-                                   ${isProtected ? 'disabled' : ''}
-                                   title="${isProtected ? escapeHtml(file.retention_reason || '此文件受保留策略保护') : ''}"
-                                   data-path="${safeFilePath}"
-                                   data-group="${groupIndex}"
-                                   onchange="toggleFileKeep(this.dataset.path, this.checked, parseInt(this.dataset.group))">
-                        </div>
-                        <div class="file-col-name">
-                            <i class="fa-solid ${isSource ? 'fa-arrow-right-to-bracket' : 'fa-folder-tree'}"></i>
-                            <div class="file-name-stack">
-                                <span class="filename" title="${safeFilename}">${safeFilename}</span>
-                                <div class="file-badges">
-                                    <span class="category-tag ${categoryClass}">${safeCategoryName}</span>
-                                    ${decisionHint ? `<span class="file-decision-hint" title="${safeDecisionHint}">${safeDecisionHint}</span>` : ''}
-                                </div>
-                            </div>
-                        </div>
-                        <div class="file-col-location">
-                            <span class="location-tag ${locationClass}">${locationLabel}</span>
-                        </div>
-                        <div class="file-col-size">${safeSize}</div>
-                        <div class="file-col-version">
-                            ${safeVersion
-                    ? `<span class="version-tag" title="版本 ${safeVersion}">v${safeVersion}</span>`
-                    : safeModifiedDate
-                        ? `<span class="modified-date-tag" title="未识别版本，显示文件修改日期">${safeModifiedDate}</span>`
-                        : '<span class="version-empty">-</span>'}
-                        </div>
-                        ${targetCol}
-                    </div>
-                `}).join('')}
+                ${(group.files || []).map((file, fileIndex) => renderFileRow(file, group, groupIndex, fileIndex, rowCtx)).join('')}
             </div>
         </div>
     `}).join('');
 
-    // 默认选中第一个选项（匹配目录优先，否则默认目录）
-    state.analysisGroups.forEach((group, groupIndex) => {
-        group.files.forEach((file, fileIndex) => {
-            if (file.location === 'source') {
-                const select = document.getElementById(`file-target-${groupIndex}-${fileIndex}`);
-                if (select && select.options.length > 0) {
-                    const hasSelectedOption = [...select.options].some(option => option.selected);
-                    if (!hasSelectedOption) {
-                        // 直接选中第一个选项（按构建顺序：匹配目录 > 默认目录）
-                        select.selectedIndex = 0;
-                    }
-                }
-            }
-
-            // 处理 Keep 状态 (从后端获取) - 适用于源文件和目标文件
-            if (file.retention_protected || file.is_kept || (file.recommended_keep && file.manual_keep !== false)) {
-                const key = `${groupIndex}|${file.path}`;
-                state.selectedToKeep.add(key);
-                syncFileSelectionUI(groupIndex, file.path, true);
-            }
-        });
-    });
+    for (const card of listEl.querySelectorAll('.group-card')) {
+        const box = card.querySelector('.group-checkbox');
+        box.indeterminate = !box.checked && !!card.querySelector('.file-row input:checked');
+    }
 }
 
-/**
- * ✅ 稳定方法 - 文件选择状态切换核心逻辑
- * 
- * 关键设计决策：
- * 1. 使用 Composite Key 格式: `${groupIndex}|${path}`
- * 2. 同步逻辑：同一文件在所有组中保持相同选中状态
- * 3. 调用 Keep Rule API 持久化选择
- * 
- * 修改前请确认影响范围！
- */
-async function toggleFileKeep(path, checked, groupIndex) {
-    const key = `${groupIndex}|${path}`;
-    console.log(`[ToggleFileKeep] Group: ${groupIndex}, Path: "${path}", Key: "${key}", Checked: ${checked}`);
-
-    // 同步逻辑：确保同一文件在所有组中的选中状态一致
-    // 如果一个文件出现在多个组（例如通用文件被多个分类匹配），
-    // 那么在一个组中选中它（Keep），应该在所有组中都选中它，防止被意外删除。
-    // 反之亦然。
-
-    // update current key first
-    if (checked) {
-        state.selectedToKeep.add(key);
-    } else {
-        state.selectedToKeep.delete(key);
-    }
-    syncFileSelectionUI(groupIndex, path, checked);
-
-    // sync others
-    state.analysisGroups.forEach((g, gIdx) => {
-        if (gIdx !== groupIndex) {
-            // 检查该组是否也有这个文件 (同一源文件可能出现在多个组)
-            const hasFile = g.files.some(f => f.path === path);
-            if (hasFile) {
-                const otherKey = `${gIdx}|${path}`;
-                if (checked) {
-                    if (!state.selectedToKeep.has(otherKey)) {
-                        state.selectedToKeep.add(otherKey);
-                        // Update UI
-                        syncFileSelectionUI(gIdx, path, true);
-                    }
-                } else {
-                    if (state.selectedToKeep.has(otherKey)) {
-                        state.selectedToKeep.delete(otherKey);
-                        // Update UI
-                        syncFileSelectionUI(gIdx, path, false);
-                    }
-                }
-            }
-        }
-    });
-
-    state.analysisGroups.forEach(group => {
-        group.files?.forEach(file => {
-            if (file.path === path) {
-                file.manual_keep = checked;
-                file.is_kept = checked;
-            }
-        });
-    });
-
-    // 查找对应的文件对象以获取软件名和文件名
-    let softwareName = "";
-    let filename = "";
-
-    // 注意：只在当前组查找
-    const group = state.analysisGroups[groupIndex];
-    if (group) {
+function toggleFileKeep(path, checked, groupIndex) {
+    state.analysisGroups.forEach((group, index) => {
         const file = group.files.find(f => f.path === path);
-        if (file) {
-            softwareName = file.name;
-            filename = file.filename;
-        }
-    }
+        if (!file || file.locked || file.retention_protected) return;
+        const key = `${index}|${path}`;
+        if (checked) state.selectedToKeep.add(key);
+        else state.selectedToKeep.delete(key);
+    });
+    renderSelection();
+}
 
-    // 保存手动保留规则（优先使用文件名，因为包含版本信息且路径无关）
+async function toggleVersionLock(index, position, button) {
+    const groups = state.analysisGroups;
+    const file = groups[index].files[position];
+    const keep = !file.locked;
+    button.disabled = true;
     try {
-        await apiCall('/rules/keep', 'POST', {
-            filename: filename, // 优先标识
-            file_path: path,
-            keep: checked,
-            software_name: softwareName
-        });
-    } catch (e) {
-        console.error("保存手动保留规则失败:", e);
+        const result = await apiCall('/rules/keep', 'POST', {file_path: file.path, keep});
+        if (result.status !== 'success') throw new Error();
+        if (groups !== state.analysisGroups) return;
+        groups.forEach((group, i) => group.files.forEach(item => {
+            if (item.path !== file.path) return;
+            item.locked = keep;
+            delete group.aiAdvice;
+            state.selectedToKeep.add(`${i}|${item.path}`);
+        }));
+        renderGroups();
+    } catch {
+        showNotification('锁定状态保存失败', 'error');
+    } finally {
+        button.disabled = false;
     }
-
-    // 更新清理按钮状态
-    updateCleanupButtonState();
-    renderGroups();
 }
 
 /**
@@ -1771,14 +1624,7 @@ function updateCleanupButtonState() {
     // 用户需求变更：不再禁用按钮，点击后由处理逻辑判断是否有选中文件
     // 始终启用按钮
     processBtn.disabled = false;
-    processBtn.classList.remove('disabled');
-
-    // 强制确保样式生效
-    processBtn.style.opacity = '1';
-    processBtn.style.cursor = 'pointer';
-    processBtn.style.pointerEvents = 'auto';
-
-    console.log('[ButtonState] Forced enabled per user request');
+    processBtn.classList.remove('disabled', 'btn-disabled');
 }
 
 function toggleGroupAll(groupIndex, checked) {
@@ -1786,15 +1632,15 @@ function toggleGroupAll(groupIndex, checked) {
     if (!group || !group.files) return;
 
     group.files.forEach(file => {
-        if (!checked && file.retention_protected) return;
+        if (!checked && (file.retention_protected || file.locked)) return;
         const key = `${groupIndex}|${file.path}`;
         if (checked) {
             state.selectedToKeep.add(key);
         } else {
             state.selectedToKeep.delete(key);
         }
-        syncFileSelectionUI(groupIndex, file.path, checked);
     });
+    renderSelection();
 }
 
 function getGroupPolicyName(groupIndex) {
@@ -1862,11 +1708,8 @@ function deleteGroup(groupIndex) {
     // Add to deleted set
     state.deletedGroups.add(groupIndex);
 
-    // Uncheck all files in this group to prevent batch processing
+    // Uncheck all files in this group (also triggers renderGroups)
     toggleGroupAll(groupIndex, false);
-
-    // Re-render UI
-    renderGroups();
     updateStats();
 
     // Show feedback toast (optional)
@@ -1881,24 +1724,34 @@ window.deleteGroup = deleteGroup;
 // ==============================================================================
 
 function destinationPathForTransfer(item) {
-    const destDir = (item.destination || '').replace(/\/+$/, '');
-    return `${destDir}/${item.filename}`;
+    const sep = item.destination.includes('\\') ? '\\' : '/';
+    return item.destination.replace(/[\\/]+$/, '') + sep + item.filename;
 }
 
 function buildBatchPlan() {
     const plan = {
+        scanned: new Map(),
         toTransfer: [],
         toDelete: [],
         noTarget: [],
         protectedSkipped: [],
-        removedDeleteTargetCount: 0
+        conflicts: []
     };
     const seenTransfers = new Set();
+    const retained = new Set();
+    const cleanupGroups = [];
 
     state.analysisGroups.forEach((group, groupIndex) => {
-        if (state.deletedGroups && state.deletedGroups.has(groupIndex)) return;
+        if (state.deletedGroups?.has(groupIndex)) {
+            group.files.forEach(file => retained.add(file.path));
+            return;
+        }
 
+        const sources = group.files.filter(f => f.location === 'source');
+        if (!sources.length && group.files.length) cleanupGroups.push(group);
+        const skipCleanup = sources.length && !sources.some(f => state.selectedToKeep.has(`${groupIndex}|${f.path}`));
         group.files?.forEach((file, fileIndex) => {
+            if (file.revision) plan.scanned.set(file.path, file.revision);
             const isSelected = state.selectedToKeep.has(`${groupIndex}|${file.path}`);
 
             if (file.location === 'source') {
@@ -1923,34 +1776,63 @@ function buildBatchPlan() {
             }
 
             if (file.location === 'target' || (!file.location && file.path)) {
-                if (file.retention_protected) {
+                if (isSelected || skipCleanup || file.retention_protected || file.locked) {
+                    retained.add(file.path);
+                }
+                if (file.retention_protected || file.locked) {
                     plan.protectedSkipped.push(file.filename);
                     state.selectedToKeep.add(`${groupIndex}|${file.path}`);
                     return;
                 }
 
-                if (!isSelected) {
+                if (!isSelected && !skipCleanup) {
                     plan.toDelete.push(file.path);
                 }
             }
         });
     });
 
-    const transferDestinations = new Set(plan.toTransfer.map(destinationPathForTransfer));
-    const uniqueDeletePaths = [];
-    const seenDeletePaths = new Set();
-    const originalDeleteCount = plan.toDelete.length;
-
-    plan.toDelete.forEach(path => {
-        if (transferDestinations.has(path)) return;
-        if (seenDeletePaths.has(path)) return;
-        uniqueDeletePaths.push(path);
-        seenDeletePaths.add(path);
-    });
-
-    plan.toDelete = uniqueDeletePaths;
-    plan.removedDeleteTargetCount = originalDeleteCount - uniqueDeletePaths.length;
+    const destinations = new Set(plan.toTransfer.map(destinationPathForTransfer));
+    const deletions = new Set(plan.toDelete.filter(path => !destinations.has(path) && !retained.has(path)));
+    if (cleanupGroups.some(group => group.files.every(file => deletions.has(file.path)))) {
+        throw new Error('清理前请为每个分组至少勾选一个保留版本');
+    }
+    plan.toDelete = [...deletions];
     return plan;
+}
+
+async function reviewDestinations(plan) {
+    const paths = plan.toTransfer.map(destinationPathForTransfer);
+    if (new Set(paths).size !== paths.length) throw new Error('多个源文件指向同一目标，请调整目录');
+    if (plan.noTarget.length) plan.toDelete = [];
+    const files = [...paths, ...plan.toDelete];
+    if (files.length) {
+        const sources = plan.toTransfer.map(item => item.path);
+        const result = await apiCall('/transfer/preview', 'POST', {files, sources});
+        plan.sourceRevisions = result.source_revisions;
+        plan.revisions = result.revisions;
+        const changed = (path, revision) => !revision ||
+            (plan.scanned.has(path) && plan.scanned.get(path) !== revision);
+        if (sources.some(path => changed(path, plan.sourceRevisions?.[path]) || plan.sourceRevisions[path] === 'missing') ||
+            files.some(path => changed(path, plan.revisions?.[path])) ||
+            plan.toDelete.some(path => plan.revisions[path] === 'missing')) {
+            throw new Error('文件已变化，请重新扫描后再处理');
+        }
+        const protectedPaths = new Set(result.protected);
+        const existing = new Set(result.existing);
+        plan.conflicts = paths.filter(path => existing.has(path) && !protectedPaths.has(path));
+        plan.toDelete = plan.toDelete.filter(path => {
+            if (!protectedPaths.has(path)) return true;
+            plan.protectedSkipped.push(path.split(/[\\/]/).pop());
+            return false;
+        });
+        plan.toTransfer = plan.toTransfer.filter((item, i) => {
+            if (!protectedPaths.has(paths[i])) return true;
+            if (!plan.protectedSkipped.includes(item.filename)) plan.protectedSkipped.push(item.filename);
+            return false;
+        });
+        if (paths.some(path => protectedPaths.has(path))) plan.toDelete = [];
+    }
 }
 
 function ensureBatchReviewModal() {
@@ -1973,10 +1855,7 @@ function ensureBatchReviewModal() {
                 <div id="batch-review-summary"></div>
             </div>
             <div class="modal-footer">
-                <label class="batch-overwrite-toggle">
-                    <input type="checkbox" id="batch-overwrite-existing">
-                    <span>覆盖同名文件</span>
-                </label>
+                <button id="batch-overwrite-existing" class="btn-secondary">覆盖并执行</button>
                 <div class="batch-review-actions">
                     <button id="batch-review-cancel" class="btn-secondary">取消</button>
                     <button id="batch-review-confirm" class="btn-primary">
@@ -1994,8 +1873,8 @@ function ensureBatchReviewModal() {
 }
 
 function renderBatchReviewSummary(plan) {
-    const deletePreview = plan.toDelete.slice(0, 8).map(path => {
-        const filename = path.split('/').pop() || path;
+    const deletePreview = plan.toDelete.map(path => {
+        const filename = path.split(/[\\/]/).pop() || path;
         return `
             <div class="batch-review-item delete" title="${escapeHtml(path)}">
                 <i class="fa-solid fa-trash-can"></i>
@@ -2018,7 +1897,6 @@ function renderBatchReviewSummary(plan) {
             <em>保留</em>
         </div>`
     ).join('');
-    const extraDeleteCount = Math.max(0, plan.toDelete.length - 8);
     const extraNoTargetCount = Math.max(0, plan.noTarget.length - 6);
     const extraProtectedCount = Math.max(0, plan.protectedSkipped.length - 6);
 
@@ -2029,15 +1907,19 @@ function renderBatchReviewSummary(plan) {
             <div class="batch-review-stat"><strong>${plan.protectedSkipped.length}</strong><span>受保护跳过</span></div>
             <div class="batch-review-stat"><strong>${plan.noTarget.length}</strong><span>未选目标</span></div>
         </div>
-        ${plan.removedDeleteTargetCount > 0 ? `
+        ${plan.conflicts.length ? `
             <div class="batch-review-section">
-                已自动移除 ${plan.removedDeleteTargetCount} 个转移目标路径的删除项，避免覆盖入库时误删新文件。
+                <h4>同名冲突 · ${plan.conflicts.length}</h4>
+                ${plan.toDelete.length ? '<p>跳过同名文件时，本批次不清理旧版。</p>' : ''}
+                <div class="batch-review-list">${plan.conflicts.map(path =>
+                    `<div class="batch-review-item warning"><i class="fa-solid fa-copy"></i><span>${escapeHtml(path)}</span></div>`
+                ).join('')}</div>
             </div>
         ` : ''}
         ${deletePreview ? `
             <div class="batch-review-section">
                 <h4>待清理文件预览</h4>
-                <div class="batch-review-list">${deletePreview}${extraDeleteCount ? `<div class="batch-review-more">还有 ${extraDeleteCount} 个未显示</div>` : ''}</div>
+                <div class="batch-review-list" tabindex="0">${deletePreview}</div>
             </div>
         ` : ''}
         ${noTargetPreview ? `
@@ -2056,48 +1938,23 @@ function renderBatchReviewSummary(plan) {
 }
 
 function showBatchReviewDialog(plan) {
-    return new Promise(resolve => {
-        const modal = ensureBatchReviewModal();
-        const summary = modal.querySelector('#batch-review-summary');
-        const overwriteInput = modal.querySelector('#batch-overwrite-existing');
-        const confirmBtn = modal.querySelector('#batch-review-confirm');
-        const cancelBtn = modal.querySelector('#batch-review-cancel');
-        const closeBtn = modal.querySelector('#batch-review-close');
-        const previousFocus = document.activeElement;
+    const modal = ensureBatchReviewModal();
+    const summary = modal.querySelector('#batch-review-summary');
+    const overwriteInput = modal.querySelector('#batch-overwrite-existing');
+    const confirmBtn = modal.querySelector('#batch-review-confirm');
+    const cancelBtn = modal.querySelector('#batch-review-cancel');
+    const closeBtn = modal.querySelector('#batch-review-close');
 
-        summary.innerHTML = renderBatchReviewSummary(plan);
-        overwriteInput.checked = false;
-        overwriteInput.disabled = plan.toTransfer.length === 0;
-        overwriteInput.closest('.batch-overwrite-toggle')?.classList.toggle('disabled', plan.toTransfer.length === 0);
+    summary.innerHTML = renderBatchReviewSummary(plan);
+    overwriteInput.hidden = !plan.conflicts.length;
+    overwriteInput.textContent = `覆盖并执行 (${plan.conflicts.length})`;
+    confirmBtn.textContent = plan.conflicts.length ? '跳过同名并执行' : '执行';
+    confirmBtn.hidden = !!plan.conflicts.length && plan.conflicts.length === plan.toTransfer.length;
 
-        const cleanup = (result) => {
-            modal.classList.add('hidden');
-            confirmBtn.removeEventListener('click', onConfirm);
-            cancelBtn.removeEventListener('click', onCancel);
-            closeBtn.removeEventListener('click', onCancel);
-            modal.removeEventListener('click', onBackdrop);
-            document.removeEventListener('keydown', onKeydown);
-            previousFocus?.focus();
-            resolve(result);
-        };
-
-        const onConfirm = () => cleanup({ overwrite: overwriteInput.checked });
-        const onCancel = () => cleanup(null);
-        const onBackdrop = event => {
-            if (event.target === modal) cleanup(null);
-        };
-        const onKeydown = event => {
-            if (event.key === 'Escape') cleanup(null);
-        };
-
-        confirmBtn.addEventListener('click', onConfirm);
-        cancelBtn.addEventListener('click', onCancel);
-        closeBtn.addEventListener('click', onCancel);
-        modal.addEventListener('click', onBackdrop);
-        document.addEventListener('keydown', onKeydown);
-        modal.classList.remove('hidden');
-        cancelBtn.focus();
-    });
+    return requestDecision(modal, cancelBtn, closeBtn, [
+        [confirmBtn, {overwrite: false}],
+        [overwriteInput, {overwrite: true}]
+    ], null, overwriteInput);
 }
 
 async function batchProcess() {
@@ -2106,7 +1963,21 @@ async function batchProcess() {
         return;
     }
 
-    const plan = buildBatchPlan();
+    if (state.processing || state.isAnalyzing) return;
+    state.processing = true;
+    try {
+        const groups = state.analysisGroups;
+        const plan = buildBatchPlan();
+        await reviewDestinations(plan);
+        if (groups === state.analysisGroups) await executeBatch(plan);
+    } catch (error) {
+        showNotification(error.message, 'error');
+    } finally {
+        state.processing = false;
+    }
+}
+
+async function executeBatch(plan) {
 
     if (plan.toTransfer.length === 0 && plan.toDelete.length === 0) {
         if (plan.noTarget.length > 0) {
@@ -2128,17 +1999,27 @@ async function batchProcess() {
     let failedTransfer = [];
     let skippedExisting = [];
 
+    const conflicts = new Set(plan.conflicts);
     for (const item of plan.toTransfer) {
+        const target = destinationPathForTransfer(item);
+        const conflict = conflicts.has(target);
+        if (conflict && !overwrite) {
+            skippedExisting.push(item.filename);
+            continue;
+        }
         try {
             const result = await apiCall('/transfer', 'POST', {
                 files: [item.path],
                 destination: item.destination,
-                overwrite: overwrite
+                overwrite: conflict && overwrite,
+                expected: {[target]: plan.revisions[target]},
+                expected_sources: {[item.path]: plan.sourceRevisions[item.path]}
             });
 
             // 检查返回结果
             if (result.success && result.success.length > 0) {
                 successTransfer++;
+                item.done = true;
             } else if (result.failed && result.failed.length > 0) {
                 const failure = result.failed[0];
                 if (!overwrite && failure.code === 'target_exists') {
@@ -2163,7 +2044,10 @@ async function batchProcess() {
             skippedDelete = plan.toDelete.length;
         } else {
             try {
-                const result = await apiCall('/delete', 'POST', { files: plan.toDelete });
+                const result = await apiCall('/delete', 'POST', {
+                    files: plan.toDelete,
+                    expected: Object.fromEntries(plan.toDelete.map(path => [path, plan.revisions[path]]))
+                });
                 successDelete = result.success?.length || 0;
                 failedDelete = result.failed || [];
             } catch (e) {
@@ -2173,59 +2057,64 @@ async function batchProcess() {
         }
     }
 
-    // 显示结果
-    const skippedDeleteText = skippedDelete > 0
-        ? `；为保护已有文件，已跳过 ${skippedDelete} 个清理项`
-        : '';
-    if (failedTransfer.length > 0 || failedDelete.length > 0) {
-        console.log('转移失败详情:', failedTransfer);
-        const skippedText = skippedExisting.length > 0 ? `, ${skippedExisting.length} 已存在跳过` : '';
-        const deleteFailedText = failedDelete.length > 0 ? `，删除 ${failedDelete.length} 失败` : '';
-        const details = failedTransfer.slice(0, 3).join('\n') || failedDelete[0]?.error || '';
-        showNotification(`处理完成: 转移 ${successTransfer} 成功${skippedText}, ${failedTransfer.length} 失败${deleteFailedText}${skippedDeleteText}${details ? `\n${details}` : ''}`, 'warning');
-    } else if (skippedExisting.length > 0) {
-        console.log('目标已存在，已跳过:', skippedExisting);
-        showNotification(`转移完成: ${successTransfer} 成功, ${skippedExisting.length} 个目标已存在并跳过${skippedDeleteText}；如需替换，请在确认弹窗勾选“覆盖同名文件”`, 'warning');
-    } else {
-        showNotification(`处理完成！转移: ${successTransfer} | 删除: ${successDelete}`, 'success');
-    }
-
-    // 记录打钩的目标文件到 keep_rules（以便下次自动勾选）
-    const keptTargetFiles = [];
-    state.analysisGroups.forEach((group, groupIndex) => {
-        group.files?.forEach(file => {
-            if (file.location === 'target' && state.selectedToKeep.has(`${groupIndex}|${file.path}`)) {
-                keptTargetFiles.push({
-                    path: file.path,  // 文件路径
-                    filename: file.filename, // 文件名（关键）
-                    name: file.name   // 分组名称
-                });
-            }
-        });
+    // 显示结果（摘要 + 可展开详情，不把原始堆栈塞进短时提示）
+    const resultSummary = formatBatchResultNotification({
+        successTransfer,
+        failedTransfer,
+        skippedExisting,
+        successDelete,
+        failedDelete,
+        skippedDelete
+    });
+    showNotification(resultSummary.message, resultSummary.type, {
+        details: resultSummary.details,
+        duration: resultSummary.type === 'success' ? 3500 : 8000
     });
 
-    // 批量保存 keep_rules（使用文件名优先）
-    for (const fileInfo of keptTargetFiles) {
-        try {
-            await apiCall('/rules/keep', 'POST', {
-                filename: fileInfo.filename, // 优先标识
-                file_path: fileInfo.path,
-                keep: true,
-                software_name: fileInfo.name
-            });
-        } catch (e) {
-            console.error('保存 keep 规则失败:', e);
-        }
-    }
 
+    if (failedTransfer.length || skippedExisting.length) {
+        for (const item of plan.toTransfer) {
+            if (item.done) toggleFileKeep(item.path, false);
+        }
+        return;
+    }
     await loadSourceSoftware();
 }
 
 // ==============================================================================
-
-// ==============================================================================
 // AI 连接测试
 // ==============================================================================
+
+const discoveryId = {omlx: 0, ollama: 0};
+
+async function discoverLocalModels(provider, preferred) {
+    const id = ++discoveryId[provider];
+    const url = document.getElementById(`cfg-${provider}-url`).value.trim();
+    const select = document.getElementById(`cfg-${provider}-model`);
+    const hint = document.getElementById(`test-result-${provider}`);
+    select.disabled = true;
+    select.replaceChildren(new Option('检测模型中…', ''));
+    hint.className = 'test-result hidden';
+    try {
+        const info = await apiCall(`/models/${provider}`, 'POST', {url});
+        if (id !== discoveryId[provider]) return;
+        const current = info.models.includes(preferred) ? preferred :
+            (preferred === state.config[provider]?.model_name ? info.selected : '');
+        replaceSelectOptions(select, info.models, current);
+        if (!current) {
+            select.prepend(new Option('请选择模型', ''));
+            select.value = '';
+            hint.className = 'test-result error';
+            setIconText(hint, 'fa-circle-info', info.models.length ? '请选择可用模型' : '没有可用的对话模型');
+        }
+        select.disabled = !info.models.length;
+    } catch {
+        if (id !== discoveryId[provider]) return;
+        select.replaceChildren(new Option('本地模型服务不可用', ''));
+        hint.className = 'test-result error';
+        setIconText(hint, 'fa-circle-info', '本地模型服务不可用');
+    }
+}
 
 async function testConnection(provider) {
     const resultEl = document.getElementById(`test-result-${provider}`);
@@ -2247,12 +2136,16 @@ async function testConnection(provider) {
         if (provider === 'gemini' || provider === 'deepseek') {
             testConfig.api_key = document.getElementById(`cfg-${provider}-key`).value;
             testConfig.model_name = document.getElementById(`cfg-${provider}-model`).value;
-        } else if (provider === 'ollama') {
-            testConfig.url = document.getElementById('cfg-ollama-url').value;
-            testConfig.model_name = document.getElementById('cfg-ollama-model').value;
+        } else if (['omlx', 'ollama'].includes(provider)) {
+            testConfig.url = document.getElementById(`cfg-${provider}-url`).value;
+            testConfig.model_name = document.getElementById(`cfg-${provider}-model`).value;
         }
 
         const response = await apiCall('/test-connection', 'POST', testConfig);
+        if (['omlx', 'ollama'].includes(provider) && response.status !== 'ok') {
+            await discoverLocalModels(provider, testConfig.model_name);
+            throw new Error('请选择可用模型');
+        }
 
         resultEl.className = 'test-result success';
         setIconText(resultEl, 'fa-check-circle', '连接成功！');
@@ -2320,16 +2213,56 @@ async function testConnection(provider) {
 // 目录选择器
 // ==============================================================================
 
+function formatBatchResultNotification({
+    successTransfer = 0,
+    failedTransfer = [],
+    skippedExisting = [],
+    successDelete = 0,
+    failedDelete = [],
+    skippedDelete = 0
+}) {
+    const skippedDeleteText = skippedDelete > 0
+        ? `；为保护已有文件，已跳过 ${skippedDelete} 个清理项`
+        : '';
+    const detailLines = [
+        ...failedTransfer,
+        ...failedDelete.map(item => typeof item === 'string' ? item : (item?.error || '删除失败')),
+        ...skippedExisting.map(item => String(item))
+    ].filter(Boolean);
+
+    if (failedTransfer.length > 0 || failedDelete.length > 0) {
+        const skippedText = skippedExisting.length > 0 ? `，${skippedExisting.length} 已存在跳过` : '';
+        const deleteFailedText = failedDelete.length > 0 ? `，删除 ${failedDelete.length} 失败` : '';
+        return {
+            type: 'warning',
+            message: `处理完成: 转移 ${successTransfer} 成功${skippedText}，${failedTransfer.length} 失败${deleteFailedText}${skippedDeleteText}`,
+            details: detailLines.join('\n')
+        };
+    }
+    if (skippedExisting.length > 0) {
+        return {
+            type: 'warning',
+            message: `转移完成: ${successTransfer} 成功，${skippedExisting.length} 个目标已存在并跳过${skippedDeleteText}`,
+            details: detailLines.join('\n')
+        };
+    }
+    return {
+        type: 'success',
+        message: `处理完成！转移: ${successTransfer} | 删除: ${successDelete}`,
+        details: ''
+    };
+}
+
 function openDirPicker(target) {
     state.dirPickerTarget = target;
     state.currentDirPath = '/';
 
-    document.getElementById('dir-picker-modal').classList.remove('hidden');
+    openModal('dir-picker-modal');
     loadDirList(state.currentDirPath);
 }
 
 function closeDirPicker() {
-    document.getElementById('dir-picker-modal').classList.add('hidden');
+    closeModal('dir-picker-modal');
 }
 
 async function loadDirList(path) {
@@ -2447,9 +2380,11 @@ function toggleEdit(provider) {
             }
             modelSelect.value = config.model_name;
         }
-    } else if (provider === 'ollama') {
-        document.getElementById('cfg-ollama-url').value = config.url || 'http://127.0.0.1:11434';
-        document.getElementById('cfg-ollama-model').value = config.model_name || '';
+    } else if (['omlx', 'ollama'].includes(provider)) {
+        document.getElementById(`cfg-${provider}-url`).value = config.url || (provider === 'omlx' ? 'http://127.0.0.1:8000/v1' : 'http://127.0.0.1:11434');
+        const url = document.getElementById(`cfg-${provider}-url`);
+        url.onchange = () => discoverLocalModels(provider, '');
+        if (!editEl.classList.contains('hidden')) discoverLocalModels(provider, config.model_name);
     }
 }
 
@@ -2464,11 +2399,15 @@ async function saveModelConfig(provider) {
         if (apiKey) {
             config.api_key = apiKey;
         }
-    } else if (provider === 'ollama') {
+    } else if (['omlx', 'ollama'].includes(provider)) {
         config = {
-            url: document.getElementById('cfg-ollama-url').value,
-            model_name: document.getElementById('cfg-ollama-model').value
+            url: document.getElementById(`cfg-${provider}-url`).value.trim(),
+            model_name: document.getElementById(`cfg-${provider}-model`).value
         };
+        if (!config.url || !config.model_name) {
+            showNotification('请选择可用模型', 'warning');
+            return;
+        }
     }
 
     try {
@@ -2526,7 +2465,7 @@ function switchSettingsTab(tab, btnElement) {
     } else if (tab === 'cleanup') {
         if (!state.retentionRules) {
             loadRetentionRules();
-        } else {
+        } else if (!state.retentionDirty) {
             renderRetentionSettings();
         }
     }
@@ -2547,20 +2486,61 @@ function setupSettingsTabs() {
 // 模态框
 // ==============================================================================
 
-function openModal(id) {
-    document.getElementById(id).classList.remove('hidden');
+// Both confirmation flows share one lifetime, cancel path and focus policy.
+function requestDecision(modal, cancel, close, actions, cancelled, blockEnterOn) {
+    if (modalFocusStack.has(modal.id)) return Promise.resolve(cancelled);
+    return new Promise(resolve => {
+        const controller = new AbortController();
+        const options = {signal: controller.signal};
+        const finish = result => {
+            controller.abort();
+            closeModal(modal.id);
+            resolve(result);
+        };
+        const dismiss = () => finish(cancelled);
+        for (const [button, value] of actions) {
+            if (!button.hidden) button.addEventListener('click', () => finish(value), options);
+        }
+        cancel.addEventListener('click', dismiss, options);
+        close.addEventListener('click', dismiss, options);
+        modal.addEventListener('click', event => {
+            if (event.target === modal) dismiss();
+        }, options);
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') dismiss();
+            if (event.key === 'Enter' && document.activeElement === blockEnterOn) event.preventDefault();
+        }, options);
+        openModal(modal.id, cancel);
+    });
+}
+
+function openModal(id, initialFocus) {
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    if (!modalFocusStack.has(id)) {
+        modalFocusStack.set(id, document.activeElement);
+    }
+    modal.classList.remove('hidden');
+    const focusTarget = initialFocus || modal.querySelector('.modal-header .btn-close, button, input, select');
+    focusTarget?.focus?.();
 }
 
 function closeModal(id) {
-    document.getElementById(id).classList.add('hidden');
+    const modal = document.getElementById(id);
+    if (!modal) return;
+    modal.classList.add('hidden');
+    const previousFocus = modalFocusStack.get(id);
+    modalFocusStack.delete(id);
+    previousFocus?.focus?.();
 }
 
 // ==============================================================================
 // 通知
 // ==============================================================================
 
-function showNotification(message, type = 'info') {
+function showNotification(message, type = 'info', options = {}) {
     const container = document.getElementById('notification-container');
+    if (!container) return;
 
     const notification = document.createElement('div');
     const safeType = ['success', 'error', 'warning', 'info'].includes(type) ? type : 'info';
@@ -2568,16 +2548,68 @@ function showNotification(message, type = 'info') {
         ? 'fa-check-circle'
         : safeType === 'error'
             ? 'fa-exclamation-circle'
-            : 'fa-info-circle';
+            : safeType === 'warning'
+                ? 'fa-triangle-exclamation'
+                : 'fa-info-circle';
     notification.className = `notification ${safeType}`;
-    setIconText(notification, iconClass, message);
+
+    const mainRow = document.createElement('div');
+    mainRow.className = 'notification-main';
+    const icon = document.createElement('i');
+    icon.className = `fa-solid ${iconClass}`;
+    const text = document.createElement('span');
+    text.textContent = String(message ?? '');
+
+    const actions = document.createElement('div');
+    actions.className = 'notification-actions';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'notification-close';
+    closeBtn.setAttribute('aria-label', '关闭通知');
+    const closeIcon = document.createElement('i');
+    closeIcon.className = 'fa-solid fa-xmark';
+    closeBtn.appendChild(closeIcon);
+    actions.appendChild(closeBtn);
+
+    mainRow.append(icon, text, actions);
+    notification.appendChild(mainRow);
+
+    let dismissTimer = null;
+    const dismiss = () => {
+        if (dismissTimer) clearTimeout(dismissTimer);
+        notification.classList.add('fade-out');
+        setTimeout(() => notification.remove(), 220);
+    };
+    closeBtn.addEventListener('click', dismiss);
+
+    const detailsText = typeof options?.details === 'string' ? options.details.trim() : '';
+    if (detailsText) {
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'notification-details-toggle';
+        toggleBtn.textContent = '查看详情';
+
+        const detailsBox = document.createElement('pre');
+        detailsBox.className = 'notification-details hidden';
+        detailsBox.textContent = detailsText;
+
+        toggleBtn.addEventListener('click', () => {
+            const expanded = detailsBox.classList.toggle('hidden') === false;
+            toggleBtn.textContent = expanded ? '收起详情' : '查看详情';
+            if (expanded && dismissTimer) {
+                clearTimeout(dismissTimer);
+                dismissTimer = null;
+            }
+        });
+        notification.append(toggleBtn, detailsBox);
+    }
 
     container.appendChild(notification);
 
-    setTimeout(() => {
-        notification.classList.add('fade-out');
-        setTimeout(() => notification.remove(), 300);
-    }, 3000);
+    const duration = Number.isFinite(options?.duration)
+        ? options.duration
+        : (safeType === 'error' || safeType === 'warning' ? 6000 : 3200);
+    dismissTimer = setTimeout(dismiss, duration);
 }
 
 // ==============================================================================
@@ -2586,6 +2618,33 @@ function showNotification(message, type = 'info') {
 
 function bindEvents() {
     setupSettingsTabs(); // 初始化设置标签页事件
+
+    const aiToggleBtn = document.getElementById('ai-toggle-btn');
+    if (aiToggleBtn) {
+        aiToggleBtn.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleAIMode();
+            }
+        });
+    }
+
+    // Track edits to cleanup policy so switching tabs before Save won't discard them
+    ['retention-global-keep-latest', 'retention-protected-keywords', 'retention-protected-directories'].forEach(id => {
+        const el = document.getElementById(id);
+        el?.addEventListener('input', () => { state.retentionDirty = true; });
+        el?.addEventListener('change', () => { state.retentionDirty = true; });
+    });
+
+    // Global Escape handler for standard modals (confirmation/batch-review manage their own listeners)
+    document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        const top = document.getElementById([...modalFocusStack.keys()].pop());
+        if (!top || top.id === 'confirmation-modal' || top.id === 'batch-review-modal') return;
+        if (top.id === 'dir-picker-modal') closeDirPicker();
+        else if (top.id === 'add-category-modal') closeAddCategoryModal();
+        else closeModal(top.id);
+    });
 
     // 打开设置模态框
     document.getElementById('settings-btn').addEventListener('click', () => {
@@ -2606,24 +2665,16 @@ function bindEvents() {
 
     document.getElementById('close-dir-picker').addEventListener('click', closeDirPicker);
     document.getElementById('close-add-category').addEventListener('click', closeAddCategoryModal);
-    document.getElementById('refresh-btn').addEventListener('click', loadSourceSoftware);
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+        if (!state.processing) loadSourceSoftware();
+    });
 
     // AI 引擎选择
-    const engineLabels = {
-        'gemini': 'Gemini',
-        'deepseek': 'DeepSeek',
-        'ollama': 'Ollama'
-    };
 
     document.querySelectorAll('#engine-dropdown-menu .dropdown-item').forEach(item => {
         item.addEventListener('click', () => {
             const value = item.dataset.value;
-            state.currentEngine = value;
-
-            // 使用映射表获取正确的显示名称
-            const labelText = engineLabels[value] || value;
-            document.getElementById('current-engine-label').textContent = labelText;
-            document.getElementById('engine-select').value = value;
+            selectEngine(value);
             document.getElementById('engine-dropdown-menu').classList.remove('show');
 
             // 同步更新按钮旁的状态指示灯
@@ -2676,7 +2727,11 @@ function bindEvents() {
 
     document.querySelectorAll('.modal').forEach(modal => {
         modal.addEventListener('click', (e) => {
-            if (e.target === modal) modal.classList.add('hidden');
+            if (e.target !== modal) return;
+            if (modal.id === 'confirmation-modal' || modal.id === 'batch-review-modal') return;
+            if (modal.id === 'dir-picker-modal') closeDirPicker();
+            else if (modal.id === 'add-category-modal') closeAddCategoryModal();
+            else closeModal(modal.id);
         });
 
         // 阻止模态框内容区域的点击事件冒泡，防止误关闭
@@ -2693,6 +2748,11 @@ function bindEvents() {
 window.deduplicateFiles = deduplicateFiles;
 window.batchProcess = batchProcess;
 window.toggleFileKeep = toggleFileKeep;
+window.toggleVersionLock = toggleVersionLock;
+window.chooseTarget = (index, position, value) => {
+    state.analysisGroups[index].files[position].chosenTarget = value;
+    renderGroups();
+};
 window.toggleGroupAll = toggleGroupAll;
 window.setSoftwareRetention = setSoftwareRetention;
 window.resetSoftwareRetention = resetSoftwareRetention;

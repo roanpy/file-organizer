@@ -27,6 +27,27 @@ DEFAULT_DEEPSEEK_MODELS = [
     "deepseek-reasoner",
 ]
 
+_SENSITIVE_REASON_PATTERNS = (
+    re.compile(r"(?:AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|"
+               r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})"),
+    re.compile(r"Bearer\s+[A-Za-z0-9._-]{16,}", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"(?:/(?:Users|home|Volumes)/|[A-Za-z]:\\Users\\)", re.IGNORECASE),
+    re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|"
+               r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?!\d|\.\d)"),
+)
+
+
+def sanitize_ai_reason(value: Any, limit: int = 240) -> str:
+    """Return a short display reason; discard echoed paths, contacts or credentials."""
+    if not isinstance(value, str):
+        return ""
+    full_text = " ".join(value.split())
+    if not full_text or any(pattern.search(full_text) for pattern in _SENSITIVE_REASON_PATTERNS):
+        return ""
+    return full_text[:limit]
+
 # Retry Library
 try:
     from tenacity import (
@@ -272,6 +293,64 @@ def _call_deepseek_http(
     return content
 
 
+def _omlx_base(url):
+    base = url.strip().rstrip("/")
+    return base if base.endswith("/v1") else base + "/v1"
+
+
+def omlx_inventory(url: str, model: str = "") -> Dict[str, Any]:
+    data = _http_json_request(_omlx_base(url) + "/models", {}, timeout=5)
+    models = [m["id"] for m in data.get("data", []) if isinstance(m, dict)
+              and isinstance(m.get("id"), str) and m["id"]
+              and m.get("model_type", "llm") in ("llm", "vlm")]
+    return {"models": models, "selected": model if model in models else "",
+            "connected": model in models}
+
+
+def _call_omlx_http(engine_config, prompt, json_mode=True):
+    model = engine_config.get("model_name")
+    if not model or not engine_config.get("url"):
+        raise RuntimeError("oMLX not configured")
+    payload = {
+        "model": model, "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0, "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        data = _http_json_request(_omlx_base(engine_config["url"]) + "/chat/completions",
+                                  {}, payload=payload, timeout=90)
+        content = data["choices"][0]["message"]["content"]
+        return _parse_json_response(content) if json_mode else content
+    except Exception:
+        raise RuntimeError("oMLX inference failed") from None
+
+
+def ollama_inventory(url: str, model: str = "") -> Dict[str, Any]:
+    """Discover chat candidates without starting inference or changing settings."""
+    data = _http_json_request(url.strip().rstrip("/") + "/api/tags", {}, timeout=5)
+    models = []
+    for item in data.get("models", []):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("model")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        capabilities = item.get("capabilities")
+        if isinstance(capabilities, list) and capabilities and "completion" not in capabilities:
+            continue
+        if re.search(r"embed|(?:^|/)bge-|translategemma", name, re.I):
+            continue
+        if name not in models:
+            models.append(name)
+    def canonical(name):
+        return name if ":" in name.split("/")[-1] else name + ":latest"
+
+    match = next((m for m in models if canonical(m) == canonical(model.strip())), "")
+    return {"models": models, "selected": match, "connected": bool(match)}
+
+
 def _call_ollama_http(
     engine_config: Dict[str, Any], prompt: str, json_mode: bool = True
 ) -> Any:
@@ -288,6 +367,10 @@ def _call_ollama_http(
     }
     if json_mode:
         payload["format"] = "json"
+
+    # Qwen thinking can exhaust the request timeout on short classification tasks.
+    if model.split("/")[-1].lower().startswith(("qwen3.5:", "qwen3:")):
+        payload["think"] = False
 
     data = _http_json_request(
         f"{base_url}/api/chat",
@@ -524,6 +607,9 @@ def _call_ai_engine(
                 print(f"⚠️ {engine_choice} Rate limited (429)")
             raise RuntimeError(f"AI call failed: {e}")
 
+    if engine_choice == "omlx":
+        return _call_omlx_http(engine_config, prompt, json_mode)
+
     if engine_choice == "ollama":
         try:
             return _call_ollama_http(engine_config, prompt, json_mode)
@@ -644,7 +730,8 @@ def analyze_software_relation(
             "software_name": "Software/Series Name",
             "source_files": ["Source Filename 1"],
             "target_files": ["Matched Target Filename"],
-            "latest_version": "Latest Version Filename"
+            "latest_version": "Latest Version Filename",
+            "reason": "Short reason for the match in Chinese"
         }}
     ],
     "unmatched": ["Unmatched Source Filenames"]
@@ -654,9 +741,9 @@ def analyze_software_relation(
         # _call_ai_engine returns a dict (since json_mode=True)
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
         return result
-    except Exception as e:
+    except Exception:
         return {
-            "error": str(e),
+            "error": "AI analysis unavailable",
             "groups": [],
             "unmatched": [s["filename"] for s in source_software],
         }
@@ -718,9 +805,9 @@ def suggest_destination(
         # _call_ai_engine returns a dict
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
         return result
-    except Exception as e:
+    except Exception:
         return {
-            "error": str(e),
+            "error": "AI analysis unavailable",
             "suggested_paths": [],
             "create_new": {"recommended": False},
         }
@@ -1131,6 +1218,35 @@ def compare_versions(v1: Optional[str], v2: Optional[str]) -> int:
     return len(parts1) - len(parts2)
 
 
+def validate_keep_advice(groups, result):
+    """Only accept unambiguous in-range indices; local protection always wins."""
+    valid = []
+    seen = set()
+    rows = result.get("recommendations") if isinstance(result, dict) else None
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        index = row.get("group_index")
+        if type(index) is not int or not 0 <= index < len(groups) or index in seen:
+            continue
+        files = groups[index]["files"]
+        indices = row.get("keep_indices")
+        if not isinstance(indices, list) or not indices or any(
+            type(i) is not int or not 0 <= i < len(files) for i in indices
+        ):
+            continue
+        protected = {i for i, f in enumerate(files) if f.get("retention_protected")
+                     or f.get("locked") or f.get("manual_keep") is True}
+        reason = sanitize_ai_reason(row.get("reason"), limit=500)
+        valid.append({
+            "group_index": index,
+            "keep_indices": sorted(set(indices) | protected),
+            "reason": reason if not protected else "",
+        })
+        seen.add(index)
+    return {"recommendations": valid}
+
+
 def analyze_duplicate_groups(
     engine_choice: str,
     config: Dict[str, Any],
@@ -1188,7 +1304,8 @@ def analyze_duplicate_groups(
 
 ## Task
 For each group, determine which file is most worth keeping (usually the latest version or the most complete file).
-Never recommend deleting files marked PROTECTED. Respect MANUAL_KEEP and MANUAL_SKIP unless there is a clear risk.
+Include every PROTECTED and MANUAL_KEEP index in keep_indices in addition to the latest version.
+Never recommend deleting protected files. Use only integer indices from the corresponding group.
 
 ## Output (JSON)
 {{
@@ -1202,9 +1319,10 @@ Never recommend deleting files marked PROTECTED. Respect MANUAL_KEEP and MANUAL_
 }}"""
 
     try:
-        return _call_ai_engine(engine_choice, config, prompt, json_mode=True)
-    except Exception as e:
-        return {"error": str(e), "recommendations": []}
+        result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
+        return validate_keep_advice(processed_groups, result)
+    except Exception:
+        return {"error": "AI analysis unavailable", "recommendations": []}
 
 
 def batch_analyze_path_suggestions(
@@ -1291,28 +1409,32 @@ def batch_analyze_path_suggestions(
 
     try:
         result = _call_ai_engine(engine_choice, config, prompt, json_mode=True)
-        valid_suggestions = []
+        accepted = {}
+        conflicts = set()
         for suggestion in result.get("suggestions", []):
-            item = item_lookup.get(str(suggestion.get("item_id", "")).strip())
-            if item is None:
-                filename = suggestion.get("filename")
-                if filename_counts.get(filename) == 1:
-                    item = next(
-                        software
-                        for software in software_list
-                        if software["filename"] == filename
-                    )
-            if item is None:
+            if not isinstance(suggestion, dict):
+                continue
+            item_id = str(suggestion.get("item_id", "")).strip()
+            filename = suggestion.get("filename")
+            if not item_id and isinstance(filename, str) and filename_counts.get(filename) == 1:
+                item_id = next(k for k, v in item_lookup.items() if v["filename"] == filename)
+            item = item_lookup.get(item_id)
+            if item is None or filename not in (None, item["filename"]):
                 continue
 
             directory_id = str(suggestion.get("suggested_path", "")).strip()
-            if directory_id in directory_lookup:
-                suggestion["suggested_path"] = directory_lookup[directory_id]
-            suggestion["filename"] = item["filename"]
-            suggestion["source_path"] = item.get("path", "")
-            valid_suggestions.append(suggestion)
-        result["suggestions"] = valid_suggestions
-        return result
-    except Exception as e:
-        print(f"Batch path suggestion failed: {e}")
-        return {"error": str(e), "suggestions": []}
+            if directory_id != "ROOT" and directory_id not in directory_lookup:
+                continue
+            path = directory_lookup.get(directory_id, "ROOT")
+            if item_id in accepted and accepted[item_id]["suggested_path"] != path:
+                conflicts.add(item_id)
+                continue
+            accepted[item_id] = {
+                "filename": item["filename"],
+                "source_path": item.get("path", ""),
+                "suggested_path": path,
+                "reason": sanitize_ai_reason(suggestion.get("reason"), limit=500),
+            }
+        return {"suggestions": [v for k, v in accepted.items() if k not in conflicts]}
+    except Exception:
+        return {"error": "AI suggestions unavailable", "suggestions": []}

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -38,17 +38,27 @@ from software_organizer.file_ops import (
 )
 from software_organizer.ai_engines import (
     DEFAULT_DEEPSEEK_MODELS,
+    ollama_inventory,
+    omlx_inventory,
     DEFAULT_GEMINI_MODELS,
     suggest_destination,
     group_software_by_name,
     test_deepseek_connection,
     test_gemini_connection,
+    sanitize_ai_reason,
 )
-from software_organizer.transfer import batch_move, batch_delete
+from software_organizer.transfer import batch_move, batch_delete, file_revision
 from software_organizer.database import get_db
+from software_organizer.persistence import ProtectionRulesError
 
 # Create FastAPI application
 app = FastAPI(title="File Organizer API", version="1.5.3")
+
+
+@app.exception_handler(ProtectionRulesError)
+async def protection_rules_error(request, exc):
+    return JSONResponse(status_code=409, content={"detail": "无法读取保护规则，请检查锁定和清理策略文件"})
+
 
 def get_static_dir() -> str:
     """Get the static files directory."""
@@ -356,6 +366,32 @@ def _same_product_candidate(source: Dict[str, Any], target: Dict[str, Any]) -> b
     )
 
 
+def _annotate_targets(items):
+    """Use the same retention policy in intake, cleanup and conflict review."""
+    from software_organizer.persistence import annotate_duplicate_retention, get_keep_decision
+
+    items.sort(key=lambda f: (_version_key(f.get("version")), f.get("mtime", 0), f.get("size", 0)), reverse=True)
+    summary = annotate_duplicate_retention(items, items[0]["name"])
+    for item in items:
+        locked = get_keep_decision(item["path"], item["filename"], item["name"]) is True
+        item["locked"] = locked
+        item["manual_keep"] = True if locked else None
+        item["has_keep_rule"] = locked
+        item["is_kept"] = locked or item["retention_protected"]
+        item["size_formatted"] = format_file_size(item.get("size", 0))
+    return summary
+
+
+def _target_policies(files, categories):
+    by_category = {}
+    for item in files:
+        by_category.setdefault(item["category"], []).append(item)
+    for category, items in by_category.items():
+        cross = categories.get(category, {}).get("cross_format_match", False)
+        for group in group_software_by_name(items, cross_format_match=cross).values():
+            _annotate_targets(group)
+
+
 def _apply_keep_recommendations(groups: List[Dict[str, Any]]) -> None:
     """Mark which files should be checked by default in入库 mode."""
     for group in groups:
@@ -428,6 +464,7 @@ class ConfigUpdate(BaseModel):
     gemini: Optional[Dict] = None
     deepseek: Optional[Dict] = None
     ollama: Optional[Dict] = None
+    omlx: Optional[Dict] = None
     custom_providers: Optional[Dict] = None
     current_engine: Optional[str] = None
     use_ai: Optional[bool] = None
@@ -464,12 +501,19 @@ class TransferRequest(BaseModel):
     files: List[str]
     destination: str
     overwrite: bool = False
+    expected: Optional[Dict[str, str]] = None
+    expected_sources: Optional[Dict[str, str]] = None
 
 
 class DeleteRequest(BaseModel):
     """Deletion request."""
 
     files: List[str]
+    expected: Optional[Dict[str, str]] = None
+
+
+class PreviewRequest(DeleteRequest):
+    sources: Optional[List[str]] = None
 
 
 class BrowseRequest(BaseModel):
@@ -545,7 +589,7 @@ async def update_config(config_update: ConfigUpdate):
     save_config(config)
     if any(
         key in update_data
-        for key in ("gemini", "deepseek", "ollama", "custom_providers", "current_engine")
+        for key in ("gemini", "deepseek", "ollama", "omlx", "custom_providers", "current_engine")
     ):
         _ai_status_cache["data"] = None
         _ai_status_cache["time"] = 0
@@ -633,27 +677,76 @@ async def restore_category_endpoint(cat_id: str):
 # ==============================================================================
 
 
+def _managed_path(raw: str, roots: List[str], *, directory=False) -> str:
+    """Keep the configured spelling for lock keys, but reject aliases below the root."""
+    if not raw or not os.path.isabs(raw) or "\x00" in raw or ".." in raw.replace("\\", "/").split("/"):
+        raise HTTPException(400, "无效路径")
+    path = os.path.normpath(raw)
+    for root in sorted(roots, key=len, reverse=True):
+        if not root or not os.path.isabs(root):
+            continue
+        base = os.path.normpath(root)
+        if directory and path == base:
+            return base
+        prefix = os.path.join(base, "")
+        if path == base or not path.startswith(prefix):
+            continue
+        # A configured root itself can be a symlink (e.g. a synced library).
+        expected = os.path.join(os.path.realpath(base), path[len(prefix):])
+        if os.path.realpath(path) != expected or os.path.islink(path):
+            raise HTTPException(400, "不支持链接路径")
+        return path
+    raise HTTPException(400, "路径不在已配置目录中")
+
+
+def _browse_roots():
+    config = load_config()
+    roots = [os.path.expanduser("~"), config.get("source_dir"), *_target_roots(config)]
+    if os.name == "nt":
+        roots.extend(f"{letter}:\\" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.isdir(f"{letter}:\\"))
+    else:
+        roots.extend(["/Volumes", "/mnt", "/media"])
+    return [os.path.normpath(root) for root in roots if root and os.path.isabs(root)]
+
+
 @app.post("/api/browse")
 def browse_directory(request: BrowseRequest):
     """Browse a directory."""
-    path = request.path or os.path.expanduser("~")
-
-    if not os.path.isdir(path):
-        raise HTTPException(
-            status_code=400, detail="Path does not exist or is not a directory"
-        )
-
-    items = []
+    raw = request.path or os.path.expanduser("~")
+    roots = _browse_roots()
+    ancestors = set()
+    for root in roots:
+        parent = os.path.dirname(root)
+        while parent not in ancestors:
+            ancestors.add(parent)
+            parent = os.path.dirname(parent)
+    # A configured sync root may pass through a link inside the home directory.
+    # Expose only the configured route through that link, never its other children.
+    children = sorted(p for p in ancestors.union(roots) if p != raw and os.path.dirname(p) == raw)
+    routes = [
+        {"name": os.path.basename(p) or p, "path": p, "is_dir": True}
+        for p in children if os.path.isdir(p)
+    ]
     try:
-        for name in sorted(os.listdir(path)):
-            full_path = os.path.join(path, name)
-            if os.path.isdir(full_path) and not name.startswith("."):
-                items.append({"name": name, "path": full_path, "is_dir": True})
+        path = _managed_path(raw, roots, directory=True)
+    except HTTPException:
+        if raw not in ancestors:
+            raise
+        return {"current": raw, "parent": os.path.dirname(raw), "items": routes}
+    try:
+        with os.scandir(path) as entries:
+            items = [
+                {"name": entry.name, "path": entry.path, "is_dir": True}
+                for entry in entries if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False)
+            ]
     except PermissionError:
-        raise HTTPException(
-            status_code=403, detail="Permission denied to access this directory"
-        )
+        raise HTTPException(403, "Permission denied to access this directory") from None
+    except OSError:
+        raise HTTPException(400, "Path does not exist or is not a directory") from None
 
+    listed = {item["path"] for item in items}
+    items.extend(item for item in routes if item["path"] not in listed)
+    items.sort(key=lambda item: item["name"])
     return {"current": path, "parent": os.path.dirname(path), "items": items}
 
 
@@ -805,7 +898,7 @@ async def update_retention_rules_endpoint(request: Dict[str, Any]):
     """Update global structured retention policies."""
     from software_organizer.persistence import load_retention_rules, save_retention_rules
 
-    rules = load_retention_rules()
+    rules = dict(load_retention_rules())
     if "global_keep_latest" in request:
         try:
             rules["global_keep_latest"] = max(0, int(request["global_keep_latest"]))
@@ -819,8 +912,9 @@ async def update_retention_rules_endpoint(request: Dict[str, Any]):
                 raise HTTPException(status_code=400, detail=f"{key} 必须是数组")
             rules[key] = [str(item) for item in value if str(item).strip()]
 
-    success = save_retention_rules(rules)
-    return {"status": "success" if success else "error", "rules": rules}
+    if not save_retention_rules(rules):
+        raise HTTPException(500, "保存清理策略失败")
+    return {"status": "success", "rules": rules}
 
 
 @app.post("/api/retention/software")
@@ -868,18 +962,13 @@ def analyze_software(request: AnalyzeRequest):
     # 获取目标软件列表
     target_software = scan_target_software()
 
-    # 优先为目标软件添加分类名称和 Keep 状态（确保后续匹配时对象已增强）
+    _target_policies(target_software, categories)
     for t in target_software:
         t["location"] = "target"
         cat_id = t.get("category")
         if cat_id and cat_id in categories:
             t["category_name"] = categories[cat_id]["name"]
 
-        # 检查该文件是否被标记为保留
-        # 优先使用 path (新版规则), 其次使用 name/filename (兼容旧版)
-        t["is_kept"] = bool(
-            get_keep_decision(t["path"], t.get("filename"), t.get("name"))
-        )
 
     # 为源软件添加增强信息：匹配项、推荐路径、Keep状态
     for s in source_software:
@@ -903,6 +992,8 @@ def analyze_software(request: AnalyzeRequest):
                 m["location"] = "target"
 
         s["matches"] = matches
+        s["destination_source"] = "local_match" if matches else "default"
+        s["destination_reason"] = ""
 
         # 2. 检查 Keep 状态
         # 优先使用 path (新版规则), 其次使用 name (兼容旧版)
@@ -999,10 +1090,15 @@ def analyze_software(request: AnalyzeRequest):
                     target_software=target_software,
                 )
                 raw_ai_groups = result.get("groups", [])
+                if not isinstance(raw_ai_groups, list):
+                    raw_ai_groups = []
                 matched_source_paths = set()
                 ai_groups = []
+                relation_plans = []
 
                 for group in raw_ai_groups:
+                    if not isinstance(group, dict):
+                        continue
                     source_refs = group.get("source_files") or [
                         group.get("software_name", "")
                     ]
@@ -1033,20 +1129,47 @@ def analyze_software(request: AnalyzeRequest):
                         key=lambda item: _version_key(item.get("version")), reverse=True
                     )
                     suggested_path = _target_parent_abs(target_objs[0], categories)
+                    relation_plans.append((group, source_objs, target_objs,
+                                           suggested_path, sanitize_ai_reason(group.get("reason"))))
+
+                # Conflicting destinations for the same source fall back rather
+                # than letting one group overwrite the file-level attribution.
+                claimed_paths = {}
+                conflicting_paths = set()
+                for _, source_objs, _, suggested_path, _ in relation_plans:
                     for source in source_objs:
+                        path = source["path"]
+                        if path in claimed_paths and claimed_paths[path] != suggested_path:
+                            conflicting_paths.add(path)
+                        else:
+                            claimed_paths.setdefault(path, suggested_path)
+
+                # Apply only after the whole response is parsed, so a malformed
+                # later group cannot leave earlier sources with a partial AI path.
+                for group, source_objs, target_objs, suggested_path, relation_reason in relation_plans:
+                    accepted_sources = [
+                        source for source in source_objs
+                        if source["path"] not in conflicting_paths
+                        and source["path"] not in matched_source_paths
+                    ]
+                    if not accepted_sources:
+                        continue
+                    for source in accepted_sources:
                         _apply_category_from_path(source, suggested_path, categories)
                         source["recommended_path"] = suggested_path
+                        source["destination_source"] = "ai_relation"
+                        source["destination_reason"] = relation_reason
                         matched_source_paths.add(source["path"])
 
                     ai_groups.append(
                         {
                             "software_name": group.get("software_name")
-                            or source_objs[0].get("name", source_objs[0]["filename"]),
-                            "files": source_objs + target_objs,
+                            or accepted_sources[0].get("name", accepted_sources[0]["filename"]),
+                            "files": accepted_sources + target_objs,
                             "suggested_path": suggested_path,
-                            "source_files": [item["filename"] for item in source_objs],
+                            "source_files": [item["filename"] for item in accepted_sources],
                             "target_files": [item["filename"] for item in target_objs],
-                            "source_path": source_objs[0]["path"],
+                            "source_path": accepted_sources[0]["path"],
                             "match_source": "ai_relation",
                         }
                     )
@@ -1056,11 +1179,8 @@ def analyze_software(request: AnalyzeRequest):
                     s for s in needs_ai_sources if s["path"] not in matched_source_paths
                 ]
 
-            except Exception as e:
-                print(f"AI Analysis failed: {e}")
-                import traceback
-
-                traceback.print_exc()
+            except Exception:
+                print("AI analysis unavailable; using local rules")
                 ai_groups = []
                 remaining_unmatched = needs_ai_sources
 
@@ -1124,8 +1244,8 @@ def analyze_software(request: AnalyzeRequest):
                             source_path = sug.get("source_path")
                             if source_path:
                                 ai_suggestions[source_path] = sug
-                except Exception as e:
-                    print(f"AI Batch path suggestion failed: {e}")
+                except Exception:
+                    print("AI path suggestions unavailable")
 
             for s in remaining_unmatched:
                 software_name = s.get("name", s["filename"])
@@ -1141,6 +1261,8 @@ def analyze_software(request: AnalyzeRequest):
                 best_dir = None
                 match_source = "default"
                 path_source = "default"
+                destination_source = "default"
+                destination_reason = ""
 
                 # 1. Use AI Suggestion if available
                 if s["path"] in ai_suggestions:
@@ -1153,9 +1275,9 @@ def analyze_software(request: AnalyzeRequest):
                     if best_dir:
                         match_source = "ai_enhanced"
                         path_source = "ai_vision"
-                        print(
-                            f"  [AI 推荐] {filename} -> {os.path.basename(best_dir)} ({sug.get('reason', '')})"
-                        )
+                        destination_source = "ai_path"
+                        destination_reason = sanitize_ai_reason(sug.get("reason"))
+                        print(f"  [AI 推荐] {filename} -> {os.path.basename(best_dir)}")
 
                 # 2. Fallback to Local Smart Rules
                 if not best_dir:
@@ -1167,6 +1289,7 @@ def analyze_software(request: AnalyzeRequest):
                     if best_dir:
                         match_source = "smart_rule"
                         path_source = "smart_brand"
+                        destination_source = "local_rule"
                     else:
                         # Try Category Keyword Match
                         best_dir = suggest_directory_by_category(
@@ -1175,10 +1298,13 @@ def analyze_software(request: AnalyzeRequest):
                         if best_dir:
                             match_source = "smart_rule"
                             path_source = "smart_category"
+                            destination_source = "local_rule"
 
                 if best_dir:
                     _apply_category_from_path(s, best_dir, categories)
                     s["recommended_path"] = best_dir
+                s["destination_source"] = destination_source
+                s["destination_reason"] = destination_reason
 
                 # Create a group for this file
                 ai_groups.append(
@@ -1252,6 +1378,7 @@ def analyze_software(request: AnalyzeRequest):
                 groups.append(
                     {
                         "software_name": group_name,
+                        "match_source": group_data.get("match_source"),
                         "files": current_group_files,
                         "suggested_path": suggested_path,
                     }
@@ -1279,8 +1406,8 @@ def analyze_software(request: AnalyzeRequest):
             "unconfigured_categories": _unconfigured,
         }
 
-    except Exception as e:
-        print(f"Critical Error in Analyze: {e}")
+    except Exception:
+        print("Analysis unavailable; using local grouping")
         # Final Fallback to pure name grouping
         groups = group_software_by_name(all_software)
         result_groups = []
@@ -1327,10 +1454,6 @@ def analyze_duplicates():
     """
     from software_organizer.config import get_categories
     from software_organizer.ai_engines import group_software_by_name
-    from software_organizer.persistence import (
-        annotate_duplicate_retention,
-        get_keep_decision,
-    )
 
     categories = get_categories()
     duplicate_groups = []
@@ -1350,46 +1473,15 @@ def analyze_duplicates():
         # 筛选重复项 (数量 > 1)
         for name_key, items in groups.items():
             if len(items) > 1:
-                items.sort(
-                    key=lambda item: (
-                        bool(item.get("version")),
-                        _version_key(item.get("version")),
-                        item.get("mtime", 0) or 0,
-                        item.get("size", 0) or 0,
-                    ),
-                    reverse=True,
-                )
-
+                retention_summary = _annotate_targets(items)
                 base_name = items[0]["name"]
                 ext = items[0]["extension"]
-                retention_summary = annotate_duplicate_retention(items, base_name)
-
-                # 标记位置为 target (虽然 scan_target_software 也可以推断)
                 for item in items:
                     item["location"] = "target"
                     item["category_name"] = cat_info["name"]
-                    # 补充格式化大小
-                    item["size_formatted"] = format_file_size(item.get("size", 0))
-
-                    # 手动 Keep 规则优先，其次结构化保留策略。
-                    # 硬保护策略（永不清理/目录排除/关键词排除）不能被默认清理覆盖。
-                    manual_keep = get_keep_decision(item["path"], item["filename"])
-                    item["has_keep_rule"] = manual_keep is not None
-                    item["manual_keep"] = manual_keep
-
-                    if item.get("retention_protected"):
-                        item["is_kept"] = True
-                    elif manual_keep is not None:
-                        item["is_kept"] = bool(manual_keep)
-                        item["recommended_keep"] = bool(manual_keep)
-                        item["recommend_reason"] = (
-                            "手动保留" if manual_keep else "手动取消保留"
-                        )
-                    else:
-                        item["is_kept"] = False
 
                 protected_count = sum(
-                    1 for item in items if item.get("retention_protected")
+                    1 for item in items if item["is_kept"]
                 )
                 recommended_count = sum(
                     1
@@ -1538,6 +1630,57 @@ def get_path_suggestion(
 # ==============================================================================
 
 
+def _protected_paths(paths, config):
+    from software_organizer.file_ops import parse_software_name
+    from software_organizer.persistence import get_keep_decision, load_retention_rules
+
+    protected = set()
+    for path in paths:
+        filename = os.path.basename(path)
+        if get_keep_decision(path, filename, parse_software_name(filename)["name"]):
+            protected.add(path)
+    rules = load_retention_rules()
+    if paths and any(rules.get(k) for k in ("software_policies", "protected_directories", "protected_keywords")):
+        targets = scan_target_software()
+        _target_policies(targets, config["categories"])
+        protected.update(item["path"] for item in targets if item["is_kept"])
+    protected_keys = {os.path.realpath(path) for path in protected}
+    return [path for path in paths if os.path.realpath(path) in protected_keys]
+
+
+def _file_revision(path):
+    # Metadata only: preview must not download cloud file contents.
+    try:
+        return file_revision(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        raise HTTPException(409, "无法核对文件，请检查目录后重新扫描") from None
+
+
+def _check_revisions(paths, expected):
+    if expected is None:  # Older clients do not send a preview.
+        return
+    for path in paths:
+        if expected.get(path) != _file_revision(path):
+            raise HTTPException(409, "文件已变化，请重新扫描后再处理")
+
+
+@app.post("/api/transfer/preview")
+def preview_transfer(request: PreviewRequest):
+    config = load_config()
+    roots = _target_roots(config)
+    files = [_managed_path(path, roots) for path in request.files]
+    revisions = {path: _file_revision(path) for path in files}
+    sources = [_managed_path(path, [config.get("source_dir", "")])
+               for path in (getattr(request, "sources", None) or [])]
+    if any(not os.path.isfile(path) for path in sources):
+        raise HTTPException(409, "文件已变化，请重新扫描后再处理")
+    existing = [path for path in files if os.path.isfile(path)]
+    return {"existing": existing, "protected": _protected_paths(existing, config),
+            "revisions": revisions, "source_revisions": {p: _file_revision(p) for p in sources}}
+
+
 @app.post("/api/transfer")
 def transfer_software(request: TransferRequest):
     """转移文件"""
@@ -1549,15 +1692,16 @@ def transfer_software(request: TransferRequest):
 
     config = load_config()
     source_root = config.get("source_dir", "")
-    if not source_root or any(
-        not _is_path_within(file_path, source_root) for file_path in request.files
-    ):
-        raise HTTPException(status_code=400, detail="只能转移已配置源目录中的文件")
-
-    if not any(_is_path_within(request.destination, root) for root in _target_roots(config)):
-        raise HTTPException(status_code=400, detail="目标目录不在已配置的分类目录中")
-
-    result = batch_move(request.files, request.destination, request.overwrite)
+    files = [_managed_path(path, [source_root]) for path in request.files]
+    roots = _target_roots(config)
+    destination = _managed_path(request.destination, roots, directory=True)
+    targets = [_managed_path(os.path.join(destination, os.path.basename(path)), roots) for path in files]
+    if request.overwrite:
+        if _protected_paths(targets, config):
+            raise HTTPException(409, "受保护文件不能覆盖")
+    _check_revisions(targets, request.expected)
+    _check_revisions(files, request.expected_sources)
+    result = batch_move(files, destination, request.overwrite)
 
     # 记录到数据库
     db = get_db()
@@ -1578,14 +1722,13 @@ def delete_software_files(request: DeleteRequest):
     if not request.files:
         raise HTTPException(status_code=400, detail="没有选择文件")
 
-    roots = _target_roots(load_config())
-    if not roots or any(
-        not any(_is_path_within(file_path, root) for root in roots)
-        for file_path in request.files
-    ):
-        raise HTTPException(status_code=400, detail="只能清理已配置目标目录中的文件")
-
-    result = batch_delete(request.files)
+    config = load_config()
+    roots = _target_roots(config)
+    files = [_managed_path(path, roots) for path in request.files]
+    if _protected_paths(files, config):
+        raise HTTPException(409, "受保护文件不能删除")
+    _check_revisions(files, request.expected)
+    result = batch_delete(files)
 
     # 记录到数据库
     db = get_db()
@@ -1607,11 +1750,19 @@ def delete_software_files(request: DeleteRequest):
 @app.post("/api/models/{provider}")
 async def list_models(provider: str, request: ModelRequest):
     """获取可用模型列表"""
+    if provider in ("omlx", "ollama"):
+        saved = load_config().get(provider, {})
+        default = "http://127.0.0.1:8000/v1" if provider == "omlx" else "http://127.0.0.1:11434"
+        url = request.url or saved.get("url") or default
+        inventory = omlx_inventory if provider == "omlx" else ollama_inventory
+        try:
+            return await asyncio.to_thread(inventory, url, saved.get("model_name") or "")
+        except Exception:
+            raise HTTPException(400, "Model service unavailable") from None
     # Fast preset list. Connection testing can refresh Gemini models from the API.
     models = {
         "gemini": DEFAULT_GEMINI_MODELS,
         "deepseek": DEFAULT_DEEPSEEK_MODELS,
-        "ollama": [],  # 需要从 Ollama 服务获取
     }
 
     return {"models": models.get(provider, [])}
@@ -1666,38 +1817,39 @@ async def test_connection(request: Dict[str, Any]):
                 "models": models,
             }
 
+        elif provider == "omlx":
+            from software_organizer.ai_engines import _call_omlx_http
+
+            try:
+                info = await asyncio.to_thread(omlx_inventory, url, model_name)
+                if not info["connected"]:
+                    return {"status": "missing", **info}
+                reply = await asyncio.to_thread(
+                    _call_omlx_http, {"url": url, "model_name": model_name},
+                    'Return JSON {"ok":true}.',
+                )
+                if not isinstance(reply, dict) or reply.get("ok") is not True:
+                    raise ValueError()
+                return {"status": "ok", **info}
+            except Exception:
+                raise HTTPException(400, "oMLX 模型验证失败") from None
         elif provider == "ollama":
             if not url:
                 url = "http://127.0.0.1:11434"
 
-            def _ollama_check(ollama_url):
-                import urllib.request
-                import json as json_lib
-
-                req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    if resp.status == 200:
-                        data = json_lib.loads(resp.read().decode("utf-8"))
-                        return [m["name"] for m in data.get("models", [])]
-                return []
-
             try:
-                models = await asyncio.to_thread(_ollama_check, url)
-                if models:
-                    return {
-                        "status": "ok",
-                        "message": "Ollama 服务连接成功",
-                        "models": models,
-                    }
-                else:
-                    raise HTTPException(status_code=400, detail="Ollama 未返回模型列表")
-            except Exception as e:
-                # Handle sub-exceptions properly
-                if isinstance(e, HTTPException):
-                    raise e
-                raise HTTPException(
-                    status_code=400, detail=f"连接 Ollama 失败: {str(e)}"
+                info = await asyncio.to_thread(ollama_inventory, url, model_name or "")
+                if not info["connected"]:
+                    return {"status": "missing", **info}
+                from software_organizer.ai_engines import _call_ollama_http
+
+                await asyncio.to_thread(
+                    _call_ollama_http, {"url": url, "model_name": info["selected"]},
+                    'Return JSON {"ok":true}.',
                 )
+                return {"status": "ok", **info}
+            except Exception:
+                raise HTTPException(400, "Ollama 模型验证失败") from None
         else:
             raise HTTPException(status_code=400, detail="未知的 AI 提供商")
 
@@ -1705,28 +1857,14 @@ async def test_connection(request: Dict[str, Any]):
         raise
     except Exception as e:
         error_msg = str(e)
-        # 清理错误消息，移除过长的技术细节
-        if (
-            "litellm" in error_msg.lower()
-            or "google" in error_msg.lower()
-            or "deepseek" in error_msg.lower()
-            or "http " in error_msg.lower()
+        for marker, message in (
+            ("401", "API Key 无效或已过期"), ("403", "API Key 权限不足"),
+            ("429", "请求频率过高，请稍后再试"), ("404", "模型不存在或 API 端点错误"),
+            ("INVALID_ARGUMENT", "API Key 格式无效"),
         ):
-            if "AuthenticationError" in error_msg or "401" in error_msg:
-                error_msg = "API Key 无效或已过期"
-            elif "PermissionDenied" in error_msg or "403" in error_msg:
-                error_msg = "API Key 权限不足"
-            elif "RateLimitError" in error_msg or "429" in error_msg:
-                error_msg = "请求频率过高，请稍后再试"
-            elif "NotFoundError" in error_msg or "404" in error_msg:
-                error_msg = "模型不存在或 API 端点错误"
-            elif "INVALID_ARGUMENT" in error_msg or "invalid" in error_msg.lower():
-                error_msg = "API Key 格式无效"
-            else:
-                # 提取核心错误信息
-                if ":" in error_msg:
-                    error_msg = error_msg.split(":")[-1].strip()[:100]
-        raise HTTPException(status_code=400, detail=error_msg)
+            if marker in error_msg:
+                raise HTTPException(400, message) from None
+        raise HTTPException(400, "模型连接失败，请检查配置") from None
 
 
 # Cache for AI status to prevent constant blocking calls
@@ -1744,6 +1882,9 @@ async def get_ai_status(verify: bool = False):
     """
     config = load_config()
 
+    omlx = config.get("omlx", {})
+    ready = bool(omlx.get("url") and omlx.get("model_name"))
+    local_status = {"configured": ready, "connected": ready, "verified": False, "models": []}
     if not verify:
         gemini_config = config.get("gemini", {})
         deepseek_config = config.get("deepseek", {})
@@ -1763,9 +1904,10 @@ async def get_ai_status(verify: bool = False):
                 "verified": False,
                 "models": DEFAULT_DEEPSEEK_MODELS,
             },
+            "omlx": local_status,
             "ollama": {
-                "configured": bool(ollama_url),
-                "connected": bool(ollama_url),
+                "configured": bool(ollama_url and ollama_config.get("model_name")),
+                "connected": bool(ollama_url and ollama_config.get("model_name")),
                 "verified": False,
                 "models": [],
             },
@@ -1792,8 +1934,8 @@ async def get_ai_status(verify: bool = False):
                 )
                 status["connected"] = True
                 status["models"] = available_models[:10]
-            except Exception as e:
-                status["error"] = str(e)[:100]
+            except Exception:
+                status["error"] = "模型连接失败，请检查配置"
         return status
 
     def check_deepseek(conf):
@@ -1812,39 +1954,41 @@ async def get_ai_status(verify: bool = False):
                 )
                 status["connected"] = True
                 status["models"] = models
-            except Exception as e:
-                status["error"] = str(e)[:100]
+            except Exception:
+                status["error"] = "模型连接失败，请检查配置"
         return status
 
     def check_ollama(conf):
         ollama_config = conf.get("ollama", {})
         ollama_url = ollama_config.get("url", "http://127.0.0.1:11434")
-        status = {"configured": bool(ollama_url), "connected": False, "models": []}
-        if status["configured"]:
+        model = ollama_config.get("model_name") or ""
+        status = {"configured": bool(ollama_url and model), "connected": False, "models": []}
+        if ollama_url:
             try:
-                import urllib.request
-                import json as json_lib
-
-                req = urllib.request.Request(f"{ollama_url}/api/tags", method="GET")
-                with urllib.request.urlopen(req, timeout=3) as resp:
-                    if resp.status == 200:
-                        data = json_lib.loads(resp.read().decode("utf-8"))
-                        status["connected"] = True
-                        status["models"] = [m["name"] for m in data.get("models", [])]
-            except Exception as e:
-                status["error"] = str(e)[:100]
+                status.update(ollama_inventory(ollama_url, model))
+                if not status["connected"]:
+                    status["error"] = "Ollama 模型不可用"
+            except Exception:
+                status["error"] = "Ollama 服务不可用"
         return status
 
     # Run checks in parallel using threads to avoid blocking the main loop
     tasks = [
         asyncio.to_thread(check_gemini, config),
         asyncio.to_thread(check_deepseek, config),
-        asyncio.to_thread(check_ollama, config),
+        asyncio.to_thread(check_ollama, config if config.get("current_engine") != "omlx"
+                          else {"ollama": {"url": ""}}),
     ]
 
     gemini_res, deepseek_res, ollama_res = await asyncio.gather(*tasks)
 
-    result = {"gemini": gemini_res, "deepseek": deepseek_res, "ollama": ollama_res}
+    if ready:
+        try:
+            local_status.update(await asyncio.to_thread(omlx_inventory, omlx["url"], omlx["model_name"]))
+        except Exception:
+            local_status["connected"] = False
+    result = {"gemini": gemini_res, "deepseek": deepseek_res, "ollama": ollama_res,
+              "omlx": local_status}
 
     # Update cache
     _ai_status_cache["data"] = result
